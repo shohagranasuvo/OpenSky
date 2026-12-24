@@ -196,9 +196,10 @@ class Session:
         self.started = self.last = time.monotonic()
         self.check()
 
-    def monitor(self):
-        self.observer = Observer(self.capture, self.native, self.closed)
-        self.observer.start()
+    def monitor(self, *, ocr=True):
+        if ocr:
+            self.observer = Observer(self.capture, self.native, self.closed)
+            self.observer.start()
         # Let the button used to accept the GNOME prompt come up before arming.
         if self.closed.wait(0.38):
             raise PermissionError("Sharing was stopped.")

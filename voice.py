@@ -1,0 +1,471 @@
+"""OpenSky's local voice commands. No shell evaluation, arbitrary key injection or cloud ASR."""
+from contextlib import closing
+from dataclasses import dataclass
+import json
+import math
+import os
+from pathlib import Path
+import re
+import select
+import subprocess
+import threading
+import time
+from urllib.parse import quote_plus
+
+from gi.repository import Gio, GLib
+try:
+    from gi.repository.GioUnix import DesktopAppInfo
+except ImportError:
+    from gi.repository.Gio import DesktopAppInfo
+
+from setup_voice import VAD, WHISPER
+from portal import Paused, Session, key_symbols
+
+MODEL = Path(__file__).resolve().parent / "models/vosk-model-small-en-us-0.15"
+RATE = 16000
+APPS = {
+    "calculator": "org.gnome.Calculator.desktop",
+    "files": "org.gnome.Nautilus.desktop",
+    "settings": "org.gnome.Settings.desktop",
+    "text editor": "org.gnome.TextEditor.desktop",
+    "brave": "brave_brave.desktop",
+    "firefox": "firefox_firefox.desktop",
+    "only office": "onlyoffice-desktopeditors.desktop",
+}
+SITES = {
+    "youtube": "https://www.youtube.com/",
+    "canva": "https://www.canva.com/",
+    "github": "https://github.com/",
+    "browser": "https://www.google.com/",
+}
+SEARCH = {"search": "https://www.google.com/search?q=",
+          "search youtube": "https://www.youtube.com/results?search_query="}
+# Avoid bare printable keys, Return, close-window shortcuts and any shell or dictation tool.
+SHORTCUTS = {
+    "switch window": ("Tab", ["alt"]),
+    "show desktop": ("d", ["super"]),
+    "next tab": ("Tab", ["ctrl"]),
+    "previous tab": ("Tab", ["ctrl", "shift"]),
+    "zoom in": ("plus", ["ctrl"]),
+    "zoom out": ("-", ["ctrl"]),
+    "reset zoom": ("0", ["ctrl"]),
+    "page down": ("Page_Down", []),
+    "page up": ("Page_Up", []),
+}
+SCROLL = {"scroll up": -4, "scroll down": 4}
+ALIASES = {"open you tube": "open youtube", "open can va": "open canva",
+           "open can v a": "open canva", "open git hub": "open github",
+           "open fire fox": "open firefox", "search you tube": "search youtube",
+           "ask code x": "ask codex", "ask code": "ask codex",
+           "switch windows": "switch window", "open file manager": "open files",
+           "open editor": "open text editor", "stop sharing": "stop",
+           "stop listening": "stop", "pause listening": "pause"}
+COMMANDS = {*SHORTCUTS, *SCROLL, *SEARCH, "ask codex", "stop", "pause",
+            "confirm", "cancel", "show commands",
+            *("open " + name for name in (*APPS, *SITES))}
+STOP = {"stop", "stop sharing", "stop listening", "sky stop", "open sky stop",
+        "sky stop sharing", "sky stop listening", "open sky stop sharing",
+        "open sky stop listening"}
+GRAMMAR = sorted({f"{prefix} {cmd}" for cmd in COMMANDS.union(ALIASES) if cmd != "open canva"
+                  for prefix in ("sky", "open sky")} | STOP | {"pause", "[unk]"})
+
+
+def command(heard):
+    text = " ".join(re.sub(r"[.,!?]", " ", heard.lower()).split())
+    text = re.sub(r"^(?:hey )?(?:open ?)?sky(?:e)? ", "sky ", text)
+    text = text.replace("sky open the ", "sky open ").replace("sky open my ", "sky open ")
+    if text in STOP:
+        return "stop"
+    if text == "pause":
+        return "pause"
+    for prefix in ("open sky ", "sky "):
+        if text.startswith(prefix):
+            action = text.removeprefix(prefix)
+            action = ALIASES.get(action, action)
+            return action if action in COMMANDS else None
+    return None
+
+
+def pulse(*args):
+    try:
+        return subprocess.check_output(["/usr/bin/pactl", *args], encoding="utf8",
+                                       env={**os.environ, "LC_ALL": "C"},
+                                       stderr=subprocess.DEVNULL, timeout=2).strip()
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError("Check PipeWire or PulseAudio and pulseaudio-utils.") from error
+
+
+def microphones():
+    """List available inputs without recording or exposing monitor streams."""
+    return {row["name"]: row for row in json.loads(pulse("-f", "json", "list", "sources"))
+            if not row["name"].endswith(".monitor")
+            and row["properties"].get("device.class") != "monitor"
+            and row["properties"].get("media.class") != "Audio/Sink"}
+
+
+def check_device(device):
+    info = microphones().get(device)
+    if not info:
+        raise RuntimeError("Microphone unavailable. Choose a new input and start again.")
+    if info["mute"]:
+        raise RuntimeError("Your microphone is muted. Unmute it in Settings → Sound.")
+    return info["index"]
+
+
+def open_app(name):
+    app_id = APPS[name]
+    app = None
+    try:
+        app = DesktopAppInfo.new(app_id)
+    except TypeError:
+        pass
+    if not app and app_id.endswith(("_brave.desktop", "_firefox.desktop")):
+        path = Path("/var/lib/snapd/desktop/applications") / app_id
+        if path.is_file():
+            app = DesktopAppInfo.new_from_filename(str(path))
+    if not app or not app.launch([], None):
+        raise RuntimeError(f"Could not open {name}. Check that it is installed.")
+
+
+def open_url(url):
+    if not Gio.AppInfo.launch_default_for_uri(url, None):
+        raise RuntimeError("Could not launch the default browser.")
+
+
+def run_local(session, action):
+    # Same permission, fresh-frame and physical takeover checks as the MCP tools.
+    session.screenshot()
+    session.check(for_input=True)
+    if action in SHORTCUTS:
+        session.chord(key_symbols(*SHORTCUTS[action]))
+    elif action in SCROLL:
+        session.notify("PointerAxisDiscrete", "ui", 0, SCROLL[action])
+    elif action.startswith("open "):
+        name = action[5:]
+        if name in APPS:
+            open_app(name)
+        elif name in SITES:
+            open_url(SITES[name])
+        else:
+            raise ValueError("Unsupported app")
+    else:
+        raise ValueError("Unsupported command")
+
+
+class SpeechDetector:
+    """Silero VAD v6 processes 512 mono samples with 64 samples of previous context."""
+    def __init__(self):
+        import numpy as np
+        import onnxruntime as rt
+        options = rt.SessionOptions()
+        options.inter_op_num_threads = options.intra_op_num_threads = 1
+        self.engine = rt.InferenceSession(str(VAD), options, providers=["CPUExecutionProvider"])
+        self.context = np.zeros((1, 576), dtype=np.float32)
+        self.state = np.zeros((2, 1, 128), dtype=np.float32)
+        self.rate = np.array(RATE, dtype=np.int64)
+
+    def score(self, frame):
+        import numpy as np
+        self.context[0, 64:] = np.frombuffer(frame, dtype="<i2") / 32768.
+        score, self.state = self.engine.run(None, {
+            "input": self.context, "state": self.state, "sr": self.rate})
+        self.context[0, :64] = self.context[0, -64:]
+        return float(score[0, 0])
+
+
+class Decoder:
+    """Stream a small command grammar. Recheck unclear speech with local Whisper."""
+    FRAME = 1024  # 32 ms, 16 kHz, mono 16-bit PCM
+
+    def __init__(self, cancelled=lambda: False):
+        import vosk
+        from pywhispercpp.model import Model
+        vosk.SetLogLevel(-1)
+        if not (MODEL / "am/final.mdl").is_file() or not WHISPER.is_file():
+            raise RuntimeError("Speech models missing. Run ./install.sh again.")
+        self.vad = SpeechDetector()
+        self.model = vosk.Model(str(MODEL))
+        self.vosk = vosk
+        self.whisper = Model(str(WHISPER), language="en", n_threads=min(5, os.cpu_count() or 2),
+                             no_context=True, single_segment=True, max_tokens=96,
+                             temperature_inc=0., print_progress=False, print_realtime=False,
+                             redirect_whispercpp_logs_to=None)
+        self.cancelled = cancelled
+        self.reset()
+
+    def reset(self, dictation=False):
+        self.fed = False
+        self.vad.state.fill(0)
+        self.vad.context.fill(0)
+        self.dictation = dictation
+        self.rec = self.vosk.KaldiRecognizer(self.model, RATE, json.dumps(GRAMMAR))
+        self.rec.SetWords(True)
+        self.partial = ""
+        self.pending = bytearray()
+        self.audio = bytearray()
+        self.speech = self.quiet = 0
+        self.too_long = False
+
+    def finalize(self):
+        import numpy as np
+        if self.too_long or self.cancelled():
+            return "[phrase too long]", 0
+        if not self.dictation:
+            result = json.loads(self.rec.FinalResult())
+            text = result.get("text", "")
+            score = min((w["conf"] for w in result.get("result", [])), default=0)
+            if command(text) in ("pause", "stop") or (command(text) and score >= .75):
+                return text, score
+        # Use the same bounded, in-memory utterance. Never write a recording.
+        samples = np.frombuffer(self.audio, dtype="<i2").astype(np.float32)
+        samples /= max(1000, float(np.max(np.abs(samples))) * 1.1)
+        segments = self.whisper.transcribe(samples, extract_probability=True,
+                                           abort_callback=self.cancelled)
+        text = " ".join(segment.text.strip() for segment in segments)
+        probability = min((segment.probability for segment in segments), default=0)
+        return text or "[unclear speech]", probability
+
+    def feed(self, data):
+        self.pending.extend(data)
+        while len(self.pending) >= self.FRAME:
+            frame = bytes(self.pending[:self.FRAME])
+            del self.pending[:self.FRAME]
+            speaking = self.vad.score(frame) >= (.35 if self.speech else .55)
+            if speaking:
+                self.speech += 1
+                self.quiet = 0
+            else:
+                self.quiet += 1
+            if self.speech < 4 and self.quiet > 6:
+                self.speech = 0
+                self.audio = self.audio[-9 * self.FRAME:]
+            if len(self.audio) >= RATE * 2 * (18 if self.dictation else 8):
+                self.too_long = True
+            if not self.too_long:
+                self.audio.extend(frame)
+                if self.speech >= 4:
+                    if self.dictation:
+                        self.partial = "Hearing your request…"
+                    else:
+                        # Include the initial consonant and a short lead-in.
+                        self.rec.AcceptWaveform(frame if self.fed else bytes(self.audio))
+                        self.fed = True
+                        self.partial = json.loads(self.rec.PartialResult()).get("partial", "")
+            if self.speech >= 4 and self.quiet >= (24 if self.dictation else 16):
+                return self.finalize()
+        return None
+
+
+def verify_route(pid, expected):
+    streams = json.loads(pulse("-f", "json", "list", "source-outputs"))
+    matches = [s for s in streams if str(s["properties"].get("application.process.id")) == str(pid)]
+    if len(matches) != 1 or str(matches[0].get("source")) != str(expected):
+        raise RuntimeError("Audio was routed to a different input. Select a built-in microphone and retry.")
+
+
+def listen(device, cancelled):
+    """Close the audio pipe on every exit, including decoder errors and portal revocation."""
+    if cancelled():
+        return
+    expected = check_device(device)
+    args = ["/usr/bin/parec", "--raw", "--format=s16le", "--rate=16000", "--channels=1",
+            "--latency-msec=50", "--client-name=OpenSky", "--stream-name=OpenSky voice",
+            "--property=node.dont-fallback=true", "--property=node.dont-reconnect=true",
+            "--device=" + device]
+    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, bufsize=0) as source:
+        try:
+            last = time.monotonic()
+            verify_at = 0
+            while not cancelled():
+                ready, _, _ = select.select([source.stdout], [], [], .08)
+                if not ready:
+                    if time.monotonic() - last > 4:
+                        raise RuntimeError("No audio arrived. Check the selected microphone.")
+                    continue
+                block = source.stdout.read(3200)
+                if not block:
+                    raise RuntimeError("Microphone disconnected or access denied.")
+                last = time.monotonic()
+                if last >= verify_at:
+                    verify_route(source.pid, expected)
+                    verify_at = last + .5
+                yield block
+        finally:
+            if source.poll() is None:
+                source.terminate()
+                try:
+                    source.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    source.kill()
+
+
+@dataclass
+class Request:
+    kind: str
+    expires: float
+    text: str = ""
+
+
+class VoiceSession:
+    """One explicit consent, one portal, one decoder thread. Pausing releases the mic."""
+    def __init__(self, emit, device):
+        self.device = device
+        self.emit = emit
+        self.session = Session()
+        self.resume = threading.Event()
+        self.request = None
+        self.review = ""
+        self.done = "Microphone and screen sharing are off."
+
+    def stop(self):
+        self.session.closed.set()
+        self.resume.set()
+
+    def pause(self):
+        self.session.paused.set()
+
+    def interrupted(self):
+        guard = getattr(self.session, "guard", None)
+        if guard is not None and not guard.thread.is_alive():
+            self.pause()
+        return self.session.expired() or self.session.paused.is_set()
+
+    def status(self, message):
+        self.emit("listening", message)
+
+    def handle(self, text, confidence):
+        if self.interrupted() or not text:
+            return
+        action = command(text)
+        if action == "stop":
+            self.stop()
+            return
+        if action == "pause":
+            self.pause()
+            return
+        if action == "cancel":
+            self.request = None
+            self.status("Cancelled. Say another command.")
+            return
+        if self.request and time.monotonic() >= self.request.expires:
+            self.request = None
+            self.status("Request expired. Try again.")
+            return
+        if self.request and not self.request.text:
+            if text.startswith("[") or len(text) > 300 or not text.isprintable():
+                self.request = None
+                self.status("Could not capture that. Start again with a shorter phrase.")
+                return
+            if self.request.kind == "ask codex":
+                self.review = text
+                self.stop()
+                return
+            self.request.text = text
+            self.request.expires = time.monotonic() + 20
+            self.emit("preview", text)
+            return
+        if not action or not math.isfinite(confidence) or confidence < .55:
+            self.request = None
+            self.status(f"Heard “{text[:90]}”. Try “Sky open calculator”.")
+            return
+        if self.request:
+            if action != "confirm":
+                self.request = None
+                self.status("Search cancelled. Say another command.")
+                return
+            request, self.request = self.request, None
+            self.session.screenshot()
+            self.session.check(for_input=True)
+            open_url(SEARCH[request.kind] + quote_plus(request.text))
+            self.status("Search sent to the browser.")
+        elif action in SEARCH or action == "ask codex":
+            self.request = Request(action, time.monotonic() + 20)
+            self.emit("dictate", action)
+        elif action == "show commands":
+            self.emit("show", "Listening for “Sky”")
+        elif action == "confirm":
+            self.status("No search to confirm.")
+        else:
+            run_local(self.session, action)
+            self.emit("action", action.capitalize())
+
+    def stream(self, decoder, device):
+        source_id = check_device(device)
+        check_at = time.monotonic() + 1
+        meter_at = 0
+        peak = 0
+        decoder.reset()
+        started = False
+        with closing(listen(device, self.interrupted)) as blocks:
+            for block in blocks:
+                if self.interrupted():
+                    break
+                if not started:
+                    self.status("Try “Sky open calculator”")
+                    started = True
+                now = time.monotonic()
+                if now >= check_at:
+                    if self.session.capture.sample()[1] != self.session.native:
+                        raise RuntimeError("Screen size changed. Start a new session.")
+                    if check_device(device) != source_id:
+                        raise RuntimeError("Microphone changed. Start again.")
+                    check_at = now + 1
+                if self.request and now >= self.request.expires:
+                    self.request = None
+                    decoder.reset()
+                    self.status("Request expired. Say another command.")
+                    continue
+                result = decoder.feed(block)
+                peak = max(peak, max(map(abs, memoryview(block).cast("h")), default=0))
+                if now >= meter_at:
+                    self.emit("meter", (min(1, math.sqrt(peak/16000)), decoder.partial))
+                    meter_at = now + .12
+                    peak = 0
+                if not result:
+                    continue
+                try:
+                    self.handle(*result)
+                except Paused:
+                    self.pause()
+                except (GLib.Error, ValueError, RuntimeError) as error:
+                    self.request = None
+                    self.status(str(error))
+                if self.interrupted():
+                    break
+                decoder.reset(bool(self.request and not self.request.text))
+
+    def run(self):
+        session = self.session
+        try:
+            device = self.device
+            check_device(device)
+            decoder = Decoder(self.interrupted)
+            if session.closed.is_set():
+                return
+            self.emit("permission", "Select one monitor and allow keyboard and mouse control.")
+            session.start()
+            if session.closed.is_set():
+                return
+            session.monitor(ocr=False)
+            while not session.expired():
+                if session.paused.is_set():
+                    self.request = None
+                    self.emit("paused", "Microphone off. Screen sharing is still on.")
+                    while not session.expired() and not self.resume.wait(.1):
+                        pass
+                    if session.expired():
+                        break
+                    self.resume.clear()
+                    if session.closed.wait(.4):
+                        break
+                    session.arm()
+                    continue
+                self.stream(decoder, device)
+        except Exception as error:
+            self.done = str(error) or "Voice could not start. Check your audio and desktop session."
+        finally:
+            try:
+                session.close()
+            finally:
+                self.emit("review" if self.review else "off", self.review or self.done)

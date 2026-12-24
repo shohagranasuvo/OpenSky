@@ -9,7 +9,8 @@ import sys
 ROOT = Path(__file__).resolve().parent
 PYTHON = ROOT / ".venv/bin/python"
 HELP = """OpenSky | Ubuntu desktop assistant
-  OpenSky                Ask for a desktop task
+  OpenSky                Launch voice control (also --voice)
+  OpenSky --text         Ask for a typed Codex task
   OpenSky "your task"    Start an interactive Codex session with that task
   OpenSky --check        Check the local setup without opening a sharing session
   OpenSky --mcp          Run the stdio server for an MCP client
@@ -22,11 +23,17 @@ def main(args):
         return
     if not PYTHON.is_file():
         sys.exit("Run ./install.sh from the OpenSky checkout first.")
+    if not args or args == ["--voice"]:
+        os.execv(PYTHON, [str(PYTHON), "-I", str(ROOT / "voice_window.py")])
     if args == ["--mcp"]:
         os.execv(PYTHON, [str(PYTHON), "-I", str(ROOT / "server.py")])
     if args == ["--check"]:
         os.execv(PYTHON, [str(PYTHON), "-I", str(ROOT / "check_setup.py")])
-    if args and args[0].startswith("-"):
+    if args == ["--text"]:
+        args = []
+    elif len(args) == 2 and args[0] == "--task":
+        args = args[1:]
+    elif args and args[0].startswith("-"):
         sys.exit(HELP)
     codex = shutil.which("codex")
     if not codex:

@@ -9,3 +9,6 @@ ocr/
 *.jpg
 *.jpeg
 /ocr
+
+/models/
+*.wav

@@ -17,3 +17,7 @@ truststore==0.10.5
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 uvicorn==0.58.0
+vosk==0.3.45
+pywhispercpp==1.5.1
+onnxruntime==1.24.4
+numpy>=1.26,<3
