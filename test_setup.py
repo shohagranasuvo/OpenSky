@@ -130,7 +130,7 @@ class Tests(unittest.TestCase):
 
 
 async def smoke():
-    config = StdioServerParameters(command=str(BASE / "freeSky"), args=["--mcp"], cwd="/")
+    config = StdioServerParameters(command=str(BASE / "OpenSky"), args=["--mcp"], cwd="/")
     async with stdio_client(config) as (reader, writer):
         async with ClientSession(reader,writer) as client:
             info = await client.initialize()

@@ -1,9 +1,9 @@
 # OpenSky
 
-Run **`freeSky`** or launch **OpenSky** from Ubuntu’s app menu. Describe what you want done, then review Ubuntu’s screen-sharing prompt. The launcher starts the Codex CLI with the desktop tools configured for that session.
+Run **`OpenSky`** or launch **OpenSky** from Ubuntu’s app menu. Describe what you want done, then review Ubuntu’s screen-sharing prompt. The launcher starts the Codex CLI with the desktop tools configured for that session.
 
 ```bash
-freeSky "Open Calculator, multiply 37 by 19, verify the result and stop sharing."
+OpenSky "Open Calculator, multiply 37 by 19, verify the result and stop sharing."
 ```
 
 OpenSky requires a signed-in Codex CLI. Your usual Codex account limits and charges apply.
@@ -34,23 +34,27 @@ cd OpenSky
 ./install.sh
 ```
 
-Keep this checkout in place. The installer creates a virtual environment, runs checks, registers the stop shortcut, links `~/.local/bin/freeSky` and adds an OpenSky launcher. It leaves the existing Codex configuration unchanged. Sharing stays off during installation.
+Keep this checkout in place. The installer creates a virtual environment, runs checks, registers the stop shortcut, installs `OpenSky`, `opensky` and the legacy `freeSky` alias in `~/.local/bin` and adds an OpenSky launcher. It leaves the existing Codex configuration unchanged. Sharing stays off during installation.
 
 ## Start
 
+Press Super, search for **OpenSky** and select the app. A terminal opens and asks what to do on your screen. You can also type `OpenSky` or `opensky` in Terminal. Starting the app alone leaves screen sharing off.
+
+To upgrade an existing checkout, run `git pull --ff-only` and then `./install.sh` in the original directory.
+
 ```bash
-freeSky --check
-freeSky
+OpenSky --check
+OpenSky
 ```
 
-If the command is missing from your shell path, run `~/.local/bin/freeSky`. Enter a task when prompted. Leave the terminal open during the session. A blank task exits without starting Codex. Open the target application and hide private content before approving access.
+If the command is missing from your shell path, run `~/.local/bin/OpenSky`. Enter a task when prompted. Leave the terminal open during the session. A blank task exits without starting Codex. Open the target application and hide private content before approving access.
 
 ### Optional integration with an existing Codex client
 
 The launcher works without permanent registration. To expose OpenSky in all Codex chats, first check whether `codex mcp get ubuntu_desktop` already shows a server you want to keep. If that name is available, run the following and restart Codex.
 
 ```bash
-codex mcp add ubuntu_desktop -- "$HOME/.local/bin/freeSky" --mcp
+codex mcp add ubuntu_desktop -- "$HOME/.local/bin/OpenSky" --mcp
 ```
 
 The server identifies itself as OpenSky. The connection name `ubuntu_desktop` preserves existing prompts.
@@ -86,7 +90,7 @@ Recognition may lag, miss text, or confuse controls. The whole monitor is shared
 Run these checks from the repository root without sharing your screen.
 
 ```bash
-./freeSky --check
+./OpenSky --check
 .venv/bin/python -I interrupt.py status
 .venv/bin/python -I test_setup.py
 .venv/bin/python -I test_live.py
@@ -106,7 +110,7 @@ For a connection check without input, run `.venv/bin/python -I check_connection.
 End sharing first. Remove the launcher and command for this checkout.
 
 ```bash
-rm "$HOME/.local/bin/freeSky" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/opensky.desktop"
+rm "$HOME/.local/bin/OpenSky" "$HOME/.local/bin/opensky" "$HOME/.local/bin/freeSky" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/opensky.desktop"
 ```
 
 If you registered this server permanently, remove that entry with `codex mcp remove ubuntu_desktop`. If no other Ubuntu Desktop MCP installation uses the shortcut, run `.venv/bin/python -I interrupt.py remove` from the checkout. Restart Codex before deleting the checkout.

@@ -28,28 +28,33 @@ bin="$HOME/.local/bin"
 apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 mkdir -p "$bin" "$apps"
 entry="$apps/opensky.desktop"
-if [[ ( -e "$bin/freeSky" || -L "$bin/freeSky" ) && ! "$bin/freeSky" -ef "$PWD/freeSky" ]]; then
-    echo "Existing freeSky command at $bin/freeSky. Resolve the conflict before installing." >&2
-    exit 1
-fi
+for name in OpenSky opensky freeSky; do
+    dest="$bin/$name"
+    if [[ ( -e "$dest" || -L "$dest" ) && ! "$dest" -ef "$PWD/OpenSky" ]]; then
+        echo "Existing command at $dest. Resolve the conflict before installing." >&2
+        exit 1
+    fi
+done
 if [[ -L "$entry" || ( -e "$entry" && "$(grep -Fx 'X-OpenSky-Launcher=true' "$entry" || true)" == "" ) ]]; then
     echo "Existing launcher at $entry. Resolve the conflict before installing." >&2
     exit 1
 fi
 .venv/bin/python -I interrupt.py install
-./freeSky --check
-ln -sfn "$PWD/freeSky" "$bin/freeSky"
+./OpenSky --check
+for name in OpenSky opensky freeSky; do
+    ln -sfn "$PWD/OpenSky" "$bin/$name"
+done
 cat > "$entry" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=OpenSky
 Comment=Start a desktop task with Codex
-Exec=/bin/bash -lc "exec ~/.local/bin/freeSky"
+Exec=/bin/bash -lc "exec ~/.local/bin/OpenSky"
 Terminal=true
 Icon=computer
 Categories=Utility;Accessibility;
-Keywords=freeSky;Codex;Desktop;
+Keywords=OpenSky;Codex;Desktop;Screen;
 X-OpenSky-Launcher=true
 DESKTOP
-echo 'OpenSky installed. Run freeSky or open OpenSky from Applications.'
-echo 'If your shell cannot find it, run ~/.local/bin/freeSky.'
+echo 'OpenSky installed. Run OpenSky or open OpenSky from Applications.'
+echo 'If your shell cannot find it, run ~/.local/bin/OpenSky.'
