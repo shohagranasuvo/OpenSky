@@ -198,11 +198,11 @@ def run_test():
 
 
 if __name__ == "__main__":
-    GLib.set_application_name("Ubuntu desktop test")
+    GLib.set_application_name("OpenSky desktop test")
     Gtk.init()
     loop = GLib.MainLoop()
     clicks, scrolls, cancelled, passed = (threading.Event() for i in range(4))
-    window = Gtk.Window(title="Codex desktop test")
+    window = Gtk.Window(title="OpenSky desktop test")
     window.set_resizable(False)
     def cancel(*_):
         cancelled.set()

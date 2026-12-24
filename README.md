@@ -1,4 +1,12 @@
-# Ubuntu Desktop MCP for Codex
+# OpenSky
+
+Run **`freeSky`** or launch **OpenSky** from Ubuntu’s app menu. Describe what you want done, then review Ubuntu’s screen-sharing prompt. The launcher starts the Codex CLI with the desktop tools configured for that session.
+
+```bash
+freeSky "Open Calculator, multiply 37 by 19, verify the result and stop sharing."
+```
+
+OpenSky requires a signed-in Codex CLI. Your usual Codex account limits and charges apply.
 
 Control a GNOME Wayland desktop through 11 Model Context Protocol tools. After you approve a monitor in Ubuntu, Codex can inspect screenshots, wait for text to appear, click, drag, scroll, type and send keyboard shortcuts. PipeWire supplies frames and Tesseract reads English text locally.
 
@@ -10,7 +18,9 @@ Developed on Ubuntu 26.04 LTS with GNOME Wayland, Python 3.14 and the Codex CLI.
 
 The manual takeover guard requires read access to all detected physical input devices under `/dev/input`. Many accounts lack this permission. The guard polls for activity without reading event contents. Device access itself is sensitive because other programs with that permission could read keystrokes. The installer checks access and leaves permissions unchanged.
 
-### 1. Install dependencies and run checks
+### Install dependencies and run checks
+
+Install the [Codex CLI](https://developers.openai.com/codex/cli/) and complete sign-in first. Then run these commands from a graphical Ubuntu session.
 
 ```bash
 sudo apt update
@@ -19,28 +29,31 @@ sudo apt install git python3-venv python3-gi python3-pil gir1.2-gtk-4.0 \
   gstreamer1.0-pipewire xdg-desktop-portal-gnome libglib2.0-bin \
   dbus-daemon libnotify-bin tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
 
-git clone https://github.com/shohagranasuvo/ubuntu-desktop-mcp.git
-cd ubuntu-desktop-mcp
+git clone https://github.com/shohagranasuvo/OpenSky.git
+cd OpenSky
 ./install.sh
 ```
 
-Keep this checkout in place. The installer creates a virtual environment with access to Ubuntu’s Python packages, installs the pinned MCP dependencies and runs the automated checks. It does not request sharing or register anything.
-
-### 2. Register the stop shortcut and server
-
-Run these commands from the checkout after the checks pass. If you already have an `ubuntu_desktop` entry, inspect it with `codex mcp get ubuntu_desktop` before replacing it.
-
-```bash
-.venv/bin/python -I interrupt.py install
-codex mcp add ubuntu_desktop -- "$PWD/.venv/bin/python" -I "$PWD/server.py"
-codex mcp get ubuntu_desktop
-```
-
-Check for **Ctrl+Alt+X registered**. Resolve shortcut conflicts in GNOME Settings before starting. If the client times out during approval, set `tool_timeout_sec = 130` inside the existing `[mcp_servers.ubuntu_desktop]` section of `~/.codex/config.toml`.
+Keep this checkout in place. The installer creates a virtual environment, runs checks, registers the stop shortcut, links `~/.local/bin/freeSky` and adds an OpenSky launcher. It leaves the existing Codex configuration unchanged. Sharing stays off during installation.
 
 ## Start
 
-Fully quit and reopen Codex after installing or updating this integration. Start a new chat. Open the app you want to control, hide private information, and give a specific instruction.
+```bash
+freeSky --check
+freeSky
+```
+
+If the command is missing from your shell path, run `~/.local/bin/freeSky`. Enter a task when prompted. Leave the terminal open during the session. A blank task exits without starting Codex. Open the target application and hide private content before approving access.
+
+### Optional integration with an existing Codex client
+
+The launcher works without permanent registration. To expose OpenSky in all Codex chats, first check whether `codex mcp get ubuntu_desktop` already shows a server you want to keep. If that name is available, run the following and restart Codex.
+
+```bash
+codex mcp add ubuntu_desktop -- "$HOME/.local/bin/freeSky" --mcp
+```
+
+The server identifies itself as OpenSky. The connection name `ubuntu_desktop` preserves existing prompts.
 
 > Use ubuntu_desktop to type Hello Ubuntu in my blank editor. Verify the text, leave the file unsaved, and stop sharing.
 
@@ -73,7 +86,7 @@ Recognition may lag, miss text, or confuse controls. The whole monitor is shared
 Run these checks from the repository root without sharing your screen.
 
 ```bash
-codex mcp get ubuntu_desktop
+./freeSky --check
 .venv/bin/python -I interrupt.py status
 .venv/bin/python -I test_setup.py
 .venv/bin/python -I test_live.py
@@ -90,12 +103,13 @@ For a connection check without input, run `.venv/bin/python -I check_connection.
 
 ## Remove
 
-End sharing first. Run these commands from the repository root. Unregister the shortcut and the server, then restart Codex. The local integration folder can then be deleted.
+End sharing first. Remove the launcher and command for this checkout.
 
 ```bash
-.venv/bin/python -I interrupt.py remove
-codex mcp remove ubuntu_desktop
+rm "$HOME/.local/bin/freeSky" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/opensky.desktop"
 ```
+
+If you registered this server permanently, remove that entry with `codex mcp remove ubuntu_desktop`. If no other Ubuntu Desktop MCP installation uses the shortcut, run `.venv/bin/python -I interrupt.py remove` from the checkout. Restart Codex before deleting the checkout.
 
 ## Troubleshooting
 

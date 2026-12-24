@@ -33,7 +33,7 @@ def shortcut(action="status"):
             key = existing.get_string("binding").lower().replace("primary","control").replace("ctrl","control")
             if key in ("<control><alt>x","<alt><control>x"):
                 raise RuntimeError("Ctrl+Alt+X already assigned.")
-        binding.set_string("name", "Stop Codex desktop sharing")
+        binding.set_string("name", "Stop OpenSky sharing")
         binding.set_string("command", STOP_COMMAND)
         binding.set_string("binding", KEY)
         group.set_strv("custom-keybindings", [*items, LOCATION])
@@ -67,8 +67,8 @@ def physical_devices():
 
 def inform(message):
     try:
-        subprocess.run(["/usr/bin/notify-send","--app-name=Ubuntu desktop control",
-                        "--expire-time=2600","--transient","Codex desktop",message],
+        subprocess.run(["/usr/bin/notify-send","--app-name=OpenSky",
+                        "--expire-time=2600","--transient","OpenSky",message],
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, timeout=1, check=False)
     except (OSError, subprocess.TimeoutExpired):

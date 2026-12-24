@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare this checkout without changing Codex, desktop permissions or shortcuts.
+# Install OpenSky for the current user. Keep this checkout in place.
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 if (( EUID == 0 )); then
@@ -23,4 +23,33 @@ devices = list(physical_devices())
 if not devices or not all(os.access(device, os.R_OK) for device in devices):
     sys.exit("Manual takeover needs access to physical input devices. See README.md.")
 PY
-echo 'Checks passed. Follow the registration steps in README.md.'
+command -v codex >/dev/null || { echo 'Install the Codex CLI first.' >&2; exit 1; }
+bin="$HOME/.local/bin"
+apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+mkdir -p "$bin" "$apps"
+entry="$apps/opensky.desktop"
+if [[ ( -e "$bin/freeSky" || -L "$bin/freeSky" ) && ! "$bin/freeSky" -ef "$PWD/freeSky" ]]; then
+    echo "Existing freeSky command at $bin/freeSky. Resolve the conflict before installing." >&2
+    exit 1
+fi
+if [[ -L "$entry" || ( -e "$entry" && "$(grep -Fx 'X-OpenSky-Launcher=true' "$entry" || true)" == "" ) ]]; then
+    echo "Existing launcher at $entry. Resolve the conflict before installing." >&2
+    exit 1
+fi
+.venv/bin/python -I interrupt.py install
+./freeSky --check
+ln -sfn "$PWD/freeSky" "$bin/freeSky"
+cat > "$entry" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=OpenSky
+Comment=Start a desktop task with Codex
+Exec=/bin/bash -lc "exec ~/.local/bin/freeSky"
+Terminal=true
+Icon=computer
+Categories=Utility;Accessibility;
+Keywords=freeSky;Codex;Desktop;
+X-OpenSky-Launcher=true
+DESKTOP
+echo 'OpenSky installed. Run freeSky or open OpenSky from Applications.'
+echo 'If your shell cannot find it, run ~/.local/bin/freeSky.'

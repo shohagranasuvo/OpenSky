@@ -130,10 +130,11 @@ class Tests(unittest.TestCase):
 
 
 async def smoke():
-    config = StdioServerParameters(command=sys.executable, args=["-I",str(BASE / "server.py")], cwd="/")
+    config = StdioServerParameters(command=str(BASE / "freeSky"), args=["--mcp"], cwd="/")
     async with stdio_client(config) as (reader, writer):
         async with ClientSession(reader,writer) as client:
-            await client.initialize()
+            info = await client.initialize()
+            assert info.server_info.name == "OpenSky"
             names = sorted(t.name for t in (await client.list_tools()).tools)
             assert len(names) == 11, names
             print("Registered", ", ".join(names))

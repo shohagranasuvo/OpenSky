@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from portal import GLib, Session
 
 def check():
-    GLib.set_application_name("Ubuntu Desktop for Codex – Connection Check")
+    GLib.set_application_name("OpenSky – Connection Check")
     GLib.set_prgname("ubuntu-desktop-mcp")
     loop = GLib.MainLoop()
     threading.Thread(target=loop.run, daemon=True).start()
