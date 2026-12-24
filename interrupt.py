@@ -1,0 +1,130 @@
+"""Emergency stop and local manual takeover for an approved Ubuntu session."""
+import os
+from pathlib import Path
+import select
+import subprocess
+import threading
+import time
+from contextlib import ExitStack
+from gi.repository import Gio
+
+INTERFACE = "org.local.UbuntuDesktopControl"
+OBJECT = "/org/local/UbuntuDesktopControl"
+STOP_COMMAND = f"/usr/bin/gdbus emit --session --object-path {OBJECT} --signal {INTERFACE}.Stop"
+MEDIA = "org.gnome.settings-daemon.plugins.media-keys"
+LOCATION = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/ubuntu-desktop-mcp/"
+KEY = "<Control><Alt>x"
+
+
+def shortcut(action="status"):
+    group = Gio.Settings.new(MEDIA)
+    items = group.get_strv("custom-keybindings")
+    binding = Gio.Settings.new_with_path(MEDIA + ".custom-keybinding", LOCATION)
+    if action == "remove":
+        if LOCATION in items and binding.get_string("command") == STOP_COMMAND:
+            group.set_strv("custom-keybindings", [row for row in items if row != LOCATION])
+            for field in ("binding", "name", "command"):
+                binding.reset(field)
+    elif action == "install" and LOCATION not in items:
+        if binding.get_string("command") not in ("", STOP_COMMAND):
+            raise RuntimeError("Shortcut path in use.")
+        for path in items:
+            existing = Gio.Settings.new_with_path(MEDIA + ".custom-keybinding", path)
+            key = existing.get_string("binding").lower().replace("primary","control").replace("ctrl","control")
+            if key in ("<control><alt>x","<alt><control>x"):
+                raise RuntimeError("Ctrl+Alt+X already assigned.")
+        binding.set_string("name", "Stop Codex desktop sharing")
+        binding.set_string("command", STOP_COMMAND)
+        binding.set_string("binding", KEY)
+        group.set_strv("custom-keybindings", [*items, LOCATION])
+    if action != "status":
+        Gio.Settings.sync()
+    return (LOCATION in group.get_strv("custom-keybindings")
+            and binding.get_string("command") == STOP_COMMAND
+            and binding.get_string("binding") == KEY)
+
+
+def subscribe_stop(bus, closed):
+    # A local signal can only revoke permission. It can never grant or resume it.
+    return bus.signal_subscribe(None, INTERFACE, "Stop", OBJECT, None,
+                                Gio.DBusSignalFlags.NONE, lambda *_: closed.set(), None)
+
+
+def physical_devices():
+    """Only hardware keyboards, mice and touchpads, excluding virtual devices."""
+    for sysdev in Path("/sys/class/input").glob("event*"):
+        try:
+            if "/devices/virtual/" in str(sysdev.resolve()):
+                continue
+            numbers = (sysdev / "dev").read_text().strip()
+            flags = set(Path("/run/udev/data/c" + numbers).read_text().splitlines())
+            if flags.intersection({"E:ID_INPUT_KEYBOARD=1", "E:ID_INPUT_MOUSE=1",
+                                   "E:ID_INPUT_TOUCHPAD=1", "E:ID_INPUT_TOUCHSCREEN=1"}):
+                yield Path("/dev/input") / sysdev.name
+        except OSError:
+            continue
+
+
+def inform(message):
+    try:
+        subprocess.run(["/usr/bin/notify-send","--app-name=Ubuntu desktop control",
+                        "--expire-time=2600","--transient","Codex desktop",message],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=1, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+class Takeover:
+    """Wait only for readability. Never read, decode, store or grab device events."""
+    def __init__(self, closed, paused):
+        self.closed, self.paused = closed, paused
+        self.ready = threading.Event()
+        self.devices = 0
+        self.thread = threading.Thread(target=self._watch, daemon=True, name="manual-takeover")
+
+    def arm(self):
+        self.thread.start()
+        if not self.ready.wait(1.0) or not self.devices:
+            self.paused.set()
+            raise RuntimeError("Manual takeover could not be armed. Desktop input remains paused.")
+
+    def _watch(self):
+        with ExitStack() as held:
+            poll = select.poll()
+            paths = set(physical_devices())
+            for path in paths:
+                try:
+                    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
+                except OSError:
+                    continue
+                held.callback(os.close, fd)
+                poll.register(fd, select.POLLIN)
+                self.devices += 1
+            if self.devices != len(paths):
+                self.devices = 0
+            self.ready.set()
+            if not self.devices:
+                return
+            next_scan = time.monotonic() + 1
+            while not (self.closed.is_set() or self.paused.is_set()):
+                if poll.poll(60):
+                    self.paused.set()
+                    break
+                if time.monotonic() >= next_scan:
+                    if set(physical_devices()) != paths:
+                        self.paused.set()
+                        break
+                    next_scan = time.monotonic() + 1
+        if self.paused.is_set() and not self.closed.is_set():
+            inform("Input paused. Screen sharing is still on. Ctrl+Alt+X stops sharing.")
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=["status", "install", "remove"])
+    choice = parser.parse_args().action
+    os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{os.getuid()}/bus")
+    print("Ctrl+Alt+X registered" if shortcut(choice) else "Shortcut not registered")

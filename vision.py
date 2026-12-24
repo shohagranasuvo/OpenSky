@@ -1,0 +1,200 @@
+"""Local, bounded screen analysis. No saved frames, text history, or network calls."""
+from dataclasses import dataclass
+import io
+from pathlib import Path
+import subprocess
+import threading
+import time
+from PIL import Image, ImageChops
+
+BASE = Path(__file__).resolve().parent / "ocr/usr"
+if not (BASE / "bin/tesseract").is_file():
+    BASE = Path("/usr")
+TESS = BASE / "bin/tesseract"
+LANG = BASE / "share/tesseract-ocr/5/tessdata"
+TICK = 0.14
+
+
+def thumbnail(image):
+    return image.resize((320, max(1, round(320*image.height/image.width))),
+                        Image.Resampling.BOX, reducing_gap=2)
+
+
+def changes(before, after):
+    """Find the changed rectangle, ignoring isolated compression noise."""
+    if before is None or before.size != after.size:
+        return (0, 0, *after.size)
+    diff = ImageChops.difference(after, before).convert("L")
+    mask = diff.point([0]*15 + [255]*241)
+    if mask.histogram()[255] < 5:
+        return None
+    return mask.getbbox()
+
+
+def scale(box, source, target):
+    return tuple(round(v * target[i % 2] / source[i % 2]) for i, v in enumerate(box))
+
+
+@dataclass(frozen=True)
+class Line:
+    text: str
+    bounds: tuple
+
+
+def recognize(image, cancelled):
+    """Run a single local OCR child on a pipe. Cancel the child when sharing ends."""
+    if cancelled.is_set():
+        return []
+    image.thumbnail((2200, 1500), Image.Resampling.BILINEAR)
+    data = io.BytesIO()
+    image.convert("L").save(data, "PPM")
+    args = [str(TESS), "stdin", "stdout", "--tessdata-dir", str(LANG), "-l", "eng",
+            "--psm", "11", "-c", "tessedit_create_tsv=1"]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL,
+                          env={"OMP_THREAD_LIMIT":"1", "LANG":"C.UTF-8"}) as child:
+        end = time.monotonic()+12
+        payload = data.getvalue()
+        try:
+            while not cancelled.is_set():
+                try:
+                    output, _ = child.communicate(payload, timeout=0.10)
+                    break
+                except subprocess.TimeoutExpired:
+                    payload = None
+                    if time.monotonic() > end:
+                        raise TimeoutError("Local text scan took too long.")
+            else:
+                return []
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    if child.returncode:
+        raise RuntimeError("Local OCR failed.")
+    groups = {}
+    for row in output.decode("utf-8", errors="replace").splitlines()[1:]:
+        fields = row.split("\t",11)
+        if len(fields)!=12 or fields[0]!="5" or float(fields[10]) < 35:
+            continue
+        word = fields[11].strip()
+        if not word:
+            continue
+        x, y, w, h = map(int, fields[6:10])
+        groups.setdefault(tuple(fields[1:5]), []).append((word,x,y,x+w,y+h))
+    lines = []
+    for words in groups.values():
+        words, left, top, right, bottom = zip(*words)
+        box = (min(left), min(top), max(right), max(bottom))
+        lines.append(Line(" ".join(words),scale(box,image.size,(10000,10000))))
+    return lines[:400]
+
+
+class Observer:
+    """Sample at ~7 Hz and read settled screens asynchronously, even between calls."""
+    def __init__(self, capture, native, closed):
+        self.capture, self.native, self.closed = capture, native, closed
+        self.lock = threading.Condition()
+        self.revision = self.read_revision = 0
+        self.last_change = self.last_read = self.last_attempt = 0.0
+        self.region = self.problem = None
+        self.lines = self.added = ()
+        self.workers = [threading.Thread(target=fn, daemon=True, name=name)
+                        for fn, name in [(self._frames,"screen-changes"),(self._text,"screen-text")]]
+
+    def start(self):
+        for t in self.workers:
+            t.start()
+
+    def close(self):
+        self.closed.set()
+        with self.lock:
+            self.lock.notify_all()
+        for worker in self.workers:
+            if worker.is_alive():
+                worker.join(timeout=0.6)
+        with self.lock:
+            self.lines = self.added = ()
+
+    def _frames(self):
+        previous = stamp = None
+        try:
+            while not self.closed.is_set():
+                sample, size = self.capture.sample()
+                if size != self.native:
+                    self.closed.set()
+                    break
+                buf = sample.get_buffer()
+                ident = (buf.pts, buf.offset, hash(buf))
+                if stamp != ident:
+                    stamp = ident
+                    small = thumbnail(self.capture.frame(sample, size))
+                    box = changes(previous, small)
+                    if box:
+                        previous = small
+                        with self.lock:
+                            self.revision += 1
+                            self.region = scale(box,small.size,(10000,10000))
+                            self.last_change = time.monotonic()
+                            self.lock.notify_all()
+                del sample, buf
+                self.closed.wait(TICK)
+        except Exception:
+            # Do not keep typing against a disconnected or stale video source.
+            self.closed.set()
+        finally:
+            with self.lock:
+                self.lock.notify_all()
+
+    def _text(self):
+        while not self.closed.is_set():
+            with self.lock:
+                now = time.monotonic()
+                if (self.revision == self.read_revision or now-self.last_attempt < 0.65 or
+                    (now-self.last_change < 0.24 and now-self.last_attempt < 1.8)):
+                    self.lock.wait(timeout=0.12)
+                    continue
+                rev, self.last_attempt = self.revision, now
+            try:
+                sample, size = self.capture.sample()
+                image = self.capture.frame(sample, size)
+                del sample
+                result = recognize(image, self.closed)
+                del image
+                error = None
+            except Exception:
+                result, error = [], "Text scan unavailable. Use the screenshot."
+            with self.lock:
+                if self.closed.is_set():
+                    return
+                prior = {line.text.casefold() for line in self.lines}
+                self.added = tuple(line for line in result if line.text.casefold() not in prior)
+                self.lines, self.problem = tuple(result), error
+                self.last_read, self.read_revision = self.last_attempt, rev
+                self.lock.notify_all()
+
+    def observe(self, after, target, timeout):
+        """Wait for a new scene or a matching line, interruptibly and with a deadline."""
+        end = time.monotonic() + timeout
+        needle = " ".join(target.casefold().split())
+        with self.lock:
+            while not self.closed.is_set():
+                matches = [line for line in self.lines if needle in line.text.casefold()]
+                n = self.read_revision if needle else self.revision
+                ready = (after is None or n > after) and (bool(matches) if needle else n > 0)
+                if needle and self.read_revision < self.revision and time.monotonic()-self.last_change > 0.24:
+                    # A settled replacement frame must be scanned before treating old text as a match.
+                    ready = False
+                remaining = end-time.monotonic()
+                if ready or remaining <= 0:
+                    now = time.monotonic()
+                    return {
+                        "revision":self.revision, "condition_met":ready,
+                        "change_box":self.region, "ocr_revision":self.read_revision,
+                        "ocr_age_ms":round((now-self.last_read)*1000) if self.read_revision else None,
+                        "ocr_status":self.problem or ("current" if self.revision==self.read_revision>0 else "updating"),
+                        "new_text":[line.text[:180] for line in self.added[:10]] if not needle else [],
+                        "lines":matches[:12] if needle else matches[:50],
+                    }
+                self.lock.wait(timeout=min(remaining,0.08))
+        raise PermissionError("Sharing stopped during observation.")
