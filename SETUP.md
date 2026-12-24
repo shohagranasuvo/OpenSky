@@ -6,7 +6,7 @@ These steps target **Ubuntu 26.04 LTS with GNOME, Wayland and Python 3.14**. Use
 
 ```bash
 sudo apt update
-sudo apt install git pulseaudio-utils python3-venv python3-gi python3-pil \
+sudo apt install git curl pulseaudio-utils python3-venv python3-gi python3-pil \
   gir1.2-gtk-4.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
   gstreamer1.0-x gstreamer1.0-pipewire xdg-desktop-portal-gnome \
   libglib2.0-bin dbus-daemon libnotify-bin tesseract-ocr \
@@ -46,9 +46,35 @@ Press **Super**, search for **OpenSky** and launch it. You can also run these co
 ./OpenSky
 ```
 
-![OpenSky access options](docs/images/access.png)
+![OpenSky home](docs/images/home.png)
 
-Choose **Desktop only** for text or **Desktop + microphone** for voice. Select one screen in the Ubuntu dialog. Try “open calculator” or follow the [first task walkthrough](README.md#first-task).
+Type directly, choose **Connect desktop** to set up screen access, or click **Set up voice** for voice permissions. Follow the [first task walkthrough](README.md#first-task).
+
+## Extra modes
+
+On x86-64 Linux, run these commands from the OpenSky checkout as your regular user.
+
+```bash
+./install-engine.sh
+./OpenSky --engine --version
+```
+
+The installer downloads the Freefall v0.3.1 Linux AppImage, verifies its SHA-256 checksum and extracts it into the user's data folder under `opensky-engines/freefall-v0.3.1`. The download is about 74 MiB. The extracted runtime needs about 290 MiB. It runs without a FUSE mount. If you already downloaded the official AppImage, pass its path to the script instead.
+
+1. Pick **Offline demo** and click **Run offline demo** to verify the runtime.
+2. Try **Guide**. Leave **ChatGPT** and **Default model** selected if you already signed in to Codex. Other providers require an available local model or credentials configured in the app's environment. Enter just the model name, such as `gemma3` for Ollama. The provider may charge for requests.
+3. For **Background**, start the target application and enter its process name or `pid:1234`, replacing 1234 with its actual process ID. Choose that same window when Ubuntu asks. Background requires AT-SPI accessibility support. Guide and Dry Run can optionally use this private window selection.
+4. Check the recipient named by the Linux client and choose **Allow this task** or **Stop**. Stop also cancels a running job. Drive's pause and resume controls do not apply to these modes.
+
+The optional CLI is available through `./OpenSky --engine --help`. Some upstream CLI commands are platform specific. Use the GTK controls for Linux desktop interaction.
+
+## Multilingual dictation
+
+```bash
+.venv/bin/python -I install-languages.py
+```
+
+This downloads and verifies the multilingual Whisper base model (about 141 MiB). Click the microphone, choose Bengali, Hindi, Spanish, French, German, Portuguese, Italian, Arabic, Chinese, Japanese, Korean or Russian and start the microphone. Wait for **Mic on**, speak and review the text. It does not run until you submit it. English dictation uses the included English model. Local English commands continue to work without this download.
 
 ## Troubleshooting
 
@@ -75,12 +101,12 @@ git pull --ff-only
 From the checkout, run these tests without opening your microphone or sharing your actual desktop.
 
 ```bash
-for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py; do
+for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py test_engine.py; do
   .venv/bin/python -I "$suite" || break
 done
 ```
 
-The tests use simulated desktop input and generated frames. A real Codex run also verified observation and an F5 keypress against a simulated screen. A real browser match and speech recognition during video playback were not tested.
+The tests use simulated desktop input and generated frames. The offline demo test skips when the extra runtime is absent. The Linux client was exercised with simulated frames and ChatGPT. Real application accessibility actions, third-party provider accounts and spoken multilingual accuracy have not been verified. A real Codex run also verified observation and an F5 keypress against a simulated screen. A real browser match and speech recognition during video playback were not tested.
 
 ## Remove OpenSky
 
@@ -94,3 +120,5 @@ rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/opensky.
 ```
 
 If you manually registered the optional MCP server, remove your registration with `codex mcp remove ubuntu_desktop`. The checkout and downloaded models remain in your project folder.
+
+The optional runtime lives in `${XDG_DATA_HOME:-$HOME/.local/share}/opensky-engines/freefall-v0.3.1`. Remove that version directory if no other checkout uses it. The additional speech model is `models/ggml-base.bin` inside the checkout.

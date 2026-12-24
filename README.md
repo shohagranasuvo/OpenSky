@@ -1,22 +1,38 @@
 # OpenSky
 
-Control your Ubuntu desktop with text or English voice commands. OpenSky is a native GTK 4 app for GNOME on Wayland. It can open apps locally and send more complex requests to Codex in the background.
+Type or speak a task in a native GTK 4 window on Ubuntu. Use **Drive** for direct control, **Guide** for advice, **Dry Run** to preview steps, or **Background** to work in one supported app. **Offline demo** lets you try the interface without sharing your screen.
 
-**[Install OpenSky](SETUP.md) · [Fix a connection problem](SETUP.md#troubleshooting) · [Optional MCP integration](docs/mcp.md)**
+**[Install OpenSky](SETUP.md) · [Set up extra modes](SETUP.md#extra-modes) · [Troubleshooting](SETUP.md#troubleshooting) · [MCP integration](docs/mcp.md)**
 
-| Choose access | Type a request |
+| Type immediately | Choose a private app |
 | --- | --- |
-| ![Startup window with desktop only and microphone options](docs/images/access.png) | ![Text input containing Open Chess.com in Brave](docs/images/text.png) |
+| ![Home screen with text field and microphone](docs/images/home.png) | ![Background mode with model and app selectors](docs/images/background.png) |
 
 ## First task
 
-1. Open **OpenSky** from Ubuntu’s app menu.
-2. Choose **Desktop only** to type. For voice, choose a microphone and click **Desktop + microphone**. **Not now** lets you draft a task without starting a session.
-3. In Ubuntu’s sharing dialog, select one monitor and allow keyboard and mouse control. Hide private windows first.
-4. Type **Open Chess.com in Brave** and press Enter. For a custom spoken request, check what OpenSky heard and say **confirm**. For a simple local voice test, say **open calculator**.
-5. Watch the activity panel. When a task finishes, the result appears in the same window. Check the result on your desktop.
+1. Open **OpenSky** from Ubuntu's app menu. Leave **Drive** selected.
+2. Type **Open Chess.com in Brave** and press Enter. Or choose **Connect desktop** to set up sharing before typing.
+3. In Ubuntu's dialog, select one monitor and allow keyboard and mouse control. Hide private information first.
+4. To speak, choose **Set up voice**, pick your microphone and **English commands**, then select **Desktop + microphone**. Try **open calculator**. Review custom requests and say **confirm**.
+5. Watch the activity panel and check the result. Use the history icon to review or edit one of the last 12 tasks. History is held in memory for this window only.
 
-**Ctrl+Alt+X ends sharing.** You can also use Ubuntu’s sharing indicator.
+**Ctrl+Alt+X ends a running task.** With OpenSky focused, you can also press Escape twice within 0.7 seconds. In Drive, moving the mouse or using the keyboard during automation pauses the task.
+
+## Which mode should I choose?
+
+| Mode | Example | What it can do |
+| --- | --- | --- |
+| Drive | Open Brave and find my Downloads folder | Uses Codex and Ubuntu's shared keyboard and pointer. Supports local English voice commands. |
+| Guide | Where do I change the zoom level? | Explains the shared view. The Linux client refuses clicks and typing. |
+| Dry Run | Show how you would change the zoom | Reports planned steps without posting input. Real screen sharing is still required. |
+| Background | In the selected editor, focus the search field | Uses accessibility controls inside one running app. Requires a target name or PID. Unsupported actions are refused. |
+| Offline demo | Click **Run offline demo** | Uses a local scripted planner and synthetic screen. No microphone, account or real input. |
+
+The last four modes use the optional [Freefall Linux release v0.3.1](https://github.com/walidboulanouar/freefall/releases/tag/v0.3.1). OpenSky launches a new local planner for each task. Select ChatGPT to use your signed-in Codex CLI or choose another provider and enter its model name. Never enter credentials in the model field.
+
+| Voice setup | Offline preview |
+| --- | --- |
+| ![Voice setup with microphone and language choice](docs/images/access.png) | ![Offline demo result with planned steps](docs/images/demo.png) |
 
 | Watch progress | Take over |
 | --- | --- |
@@ -26,7 +42,7 @@ These screenshots use example tasks and simulated screen access. They show the i
 
 ## Pause, stop or change your mind
 
-- **Pause** or move the mouse during a background task to take over. OpenSky ends that run. **Resume** asks for fresh access and sends the previous request and recent progress so Codex can check what already happened.
+- **Pause** or move the mouse during a Drive task to take over. OpenSky ends that run. **Resume** asks for fresh access and sends the previous request and recent progress so Codex can check what already happened.
 - **Stop** cancels the current run. It cannot undo actions already taken.
 - **Switch by voice** during a confirmed spoken task. For example, say “Open Brave and play YouTube”, confirm, then say “FB” or “switch to Facebook”. The old worker stops. Review the proposed switch and say **confirm** within 20 seconds. The new request asks Codex to pause the relevant video and open Facebook. Ubuntu may ask for access again. Cancel or silence leaves an interrupted task paused.
 - After a YouTube voice task finishes, a 15-second countdown gives you time to change your mind. Choose **Finish listening** to end it early. Text tasks leave the microphone off.
@@ -36,20 +52,28 @@ These screenshots use example tasks and simulated screen access. They show the i
 | Example | What happens |
 | --- | --- |
 | Open files, open calculator, open settings | Launches an installed application locally. |
-| Scroll down, switch window, next tab, zoom in | Acts on the current window or pointer location. |
+| Scroll down, switch window, new tab, next tab, zoom in | Acts on the current window or pointer location. |
 | Search YouTube | Waits for a query and asks you to confirm before opening the search. |
 | Open Downloads and find the newest PDF | Shows the recognized task for confirmation before sending it to Codex. |
 | Ask Codex | Lets you dictate and edit a request before sending it. |
 | Pause or stop | Pauses listening or ends the session. During local voice pause, screen sharing stays on until stopped. |
 
-“Sky” is optional. Speak one instruction at a time. Speech recognition is English only. Nearby people or audio from your speakers may trigger a command.
+“Sky” is optional. Speak one instruction at a time. Within eight seconds of scrolling, “again” repeats the scroll and “a little more” repeats half the distance. Direct commands are English only. For dictation, pick a language, speak one task and check the transcript before pressing Enter. This works in Drive, Guide, Dry Run and Background. Nearby people or audio from your speakers may trigger a command.
 
 ## Permissions and privacy
 
-OpenSky asks at startup. You decide whether to share. **Desktop only** never needs microphone access. In voice mode, the microphone starts after approval. Local speech recognition uses Silero VAD, Vosk and Whisper. OpenSky does not save recordings.
+Opening the window starts no capture. You decide whether to share. **Desktop only** never needs microphone access. In voice mode, the microphone starts after approval. Local speech recognition uses Silero VAD, Vosk and Whisper. OpenSky does not save recordings.
 
 The entire chosen monitor is visible. Input goes to the focused window, which can be on another display. Keep credentials and private information out of view. Handle sign-in and permission prompts yourself.
 
-For an approved background task, OpenSky passes your request, requested screenshots and recognized text to Codex. Account limits and data settings apply. The app uses a temporary local socket and grants only that task’s screen observation and input tools. The background agent cannot start or resume a new sharing session through that socket. The grant ends with the run, on revocation, after 5 idle minutes or after 30 minutes total. New tasks can require new approval. The app leaves your global Codex configuration unchanged.
+For an approved Drive task, OpenSky passes your request, requested screenshots and recognized text to Codex. Account limits and data settings apply. The app uses a temporary local socket and grants only that task’s screen observation and input tools. The background agent cannot start or resume a new sharing session through that socket. The grant ends with the run, on revocation, after 5 idle minutes or after 30 minutes total. New tasks can require new approval. The app leaves your global Codex configuration unchanged.
+
+Guide, Dry Run and Background use a separate capture session. Review the service disclosure and select the correct window in Ubuntu. Wayland cannot automatically hide password managers. Upstream Linux tasks pass the request as a process argument and use temporary local activity logs, which OpenSky removes on normal exit. The upstream client defaults to rejecting actions requiring additional confirmation. Stop the task and do those steps yourself. Do not rely on manual takeover in Background mode. Use **Stop** or **Ctrl+Alt+X**.
+
+## Scope and credits
+
+OpenSky adds a GTK frontend, direct Ubuntu control and local voice workflows around the optional [Freefall Linux client and planner](https://github.com/walidboulanouar/freefall/tree/v0.3.1/clients) by the Freefall contributors ([MIT license](https://github.com/walidboulanouar/freefall/blob/v0.3.1/LICENSE)). The separate installer verifies the pinned release checksum. No Freefall binary or model weights are stored in this repository.
+
+The Linux integration is experimental. The macOS companion overlay, spoken replies, full-duplex live conversation and system-wide push-to-talk are not included. The Linux modes require a compatible app and a working accessibility or portal backend.
 
 OpenSky is an independent project. It requires an active Ubuntu desktop. Other distributions, X11 and unattended use are untested.

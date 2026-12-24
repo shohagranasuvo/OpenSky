@@ -9,6 +9,8 @@ ocr/
 *.jpg
 *.jpeg
 /ocr
+/.venv
+/models
 
 /models/
 *.wav

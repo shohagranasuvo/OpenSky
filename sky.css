@@ -20,3 +20,6 @@ window.sky { background: #d8e1ef url("sky.png") center / cover no-repeat; color:
 .sky .tray .suggested-action { background:#1c304c; color:white; }
 .sky .wave { background:#fff; border-radius:6px; box-shadow:0 3px 9px rgba(56,92,137,.13); }
 .sky .status { font-size:13px; color:#423b45; }
+.sky .composer button.send.text-button {border-radius:24px; padding:0 18px;}
+.sky dropdown button, .sky .mode-controls entry, .sky .mode-controls button { border-radius:18px; }
+.sky .mode-controls button label, .sky dropdown label { color:inherit; }

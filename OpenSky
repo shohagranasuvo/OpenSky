@@ -9,7 +9,8 @@ import sys
 ROOT = Path(__file__).resolve().parent
 PYTHON = ROOT / ".venv/bin/python"
 HELP = """OpenSky | Ubuntu desktop assistant
-  OpenSky                Launch voice control (also --voice)
+  OpenSky                Launch the text and voice window
+  OpenSky --engine       Open the optional Freefall CLI (try --engine --help)
   OpenSky --text         Ask for a typed Codex task
   OpenSky "your task"    Start an interactive Codex session with that task
   OpenSky --check        Check the local setup without opening a sharing session
@@ -21,6 +22,12 @@ def main(args):
     if args in (["--help"], ["-h"]):
         print(HELP)
         return
+    if args and args[0] == "--engine":
+        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        python = data / "opensky-engines/freefall-v0.3.1/python/bin/python3"
+        if not python.is_file():
+            sys.exit("Run ./install-engine.sh first.")
+        os.execv(python, [str(python), "-I", "-m", "freefall", *args[1:]])
     if not PYTHON.is_file():
         sys.exit("Run ./install.sh from the OpenSky checkout first.")
     if not args or args == ["--voice"]:

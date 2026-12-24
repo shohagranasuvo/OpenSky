@@ -44,6 +44,7 @@ SEARCH = {"search": "https://www.google.com/search?q=",
 SHORTCUTS = {
     "switch window": ("Tab", ["alt"]),
     "show desktop": ("d", ["super"]),
+    "new tab": ("t", ["ctrl"]),
     "next tab": ("Tab", ["ctrl"]),
     "previous tab": ("Tab", ["ctrl", "shift"]),
     "zoom in": ("plus", ["ctrl"]),
@@ -60,7 +61,7 @@ ALIASES = {"open you tube": "open youtube", "open can va": "open canva",
            "switch windows": "switch window", "open file manager": "open files",
            "open editor": "open text editor", "stop sharing": "stop",
            "stop listening": "stop", "pause listening": "pause"}
-COMMANDS = {*SHORTCUTS, *SCROLL, *SEARCH, "ask codex", "stop", "pause",
+COMMANDS = {*SHORTCUTS, *SCROLL, "again", "a little more", *SEARCH, "ask codex", "stop", "pause",
             "confirm", "cancel", "show commands",
             *("open " + name for name in (*APPS, *SITES))}
 GRAMMAR = sorted({prefix + cmd for cmd in COMMANDS.union(ALIASES) if cmd != "open canva"
@@ -140,14 +141,14 @@ def open_url(url):
         raise RuntimeError("Could not launch the default browser.")
 
 
-def run_local(session, action):
+def run_local(session, action, small=False):
     # Same permission, fresh-frame and physical takeover checks as the MCP tools.
     session.screenshot()
     session.check(for_input=True)
     if action in SHORTCUTS:
         session.chord(key_symbols(*SHORTCUTS[action]))
     elif action in SCROLL:
-        session.notify("PointerAxisDiscrete", "ui", 0, SCROLL[action])
+        session.notify("PointerAxisDiscrete", "ui", 0, SCROLL[action] // 2 if small else SCROLL[action])
     elif action.startswith("open "):
         name = action[5:]
         if name in APPS:
@@ -185,16 +186,19 @@ class Decoder:
     """Stream a small command grammar. Recheck unclear speech with local Whisper."""
     FRAME = 1024  # 32 ms, 16 kHz, mono 16-bit PCM
 
-    def __init__(self, cancelled=lambda: False):
+    def __init__(self, cancelled=lambda: False, language="en"):
         import vosk
         from pywhispercpp.model import Model
         vosk.SetLogLevel(-1)
-        if not (MODEL / "am/final.mdl").is_file() or not WHISPER.is_file():
+        weights = WHISPER if language == "en" else WHISPER.with_name("ggml-base.bin")
+        if language != "en" and not weights.is_file():
+            raise RuntimeError("Run .venv/bin/python -I install-languages.py for multilingual dictation.")
+        if not (MODEL / "am/final.mdl").is_file() or not weights.is_file():
             raise RuntimeError("Speech models missing. Run ./install.sh again.")
         self.vad = SpeechDetector()
         self.model = vosk.Model(str(MODEL))
         self.vosk = vosk
-        self.whisper = Model(str(WHISPER), language="en", n_threads=min(5, os.cpu_count() or 2),
+        self.whisper = Model(str(weights), language=language, n_threads=min(5, os.cpu_count() or 2),
                              no_context=True, single_segment=True, max_tokens=96,
                              temperature_inc=0., print_progress=False, print_realtime=False,
                              redirect_whispercpp_logs_to=None)
@@ -324,6 +328,7 @@ class VoiceSession:
         self.session = Session()
         self.resume = threading.Event()
         self.request = None
+        self.last_scroll = None
         self.transfer = False
         self.review = ""
         self.confirmed_task = ""
@@ -334,6 +339,7 @@ class VoiceSession:
         self.resume.set()
 
     def pause(self):
+        self.last_scroll = None
         self.session.paused.set()
 
     def interrupted(self):
@@ -407,6 +413,13 @@ class VoiceSession:
                 return
             open_url(SEARCH[request.kind] + quote_plus(request.text))
             self.status("Search sent to the browser.")
+        elif action in ("again", "a little more"):
+            if self.last_scroll and time.monotonic() < self.last_scroll[1]:
+                direction = self.last_scroll[0]
+                run_local(self.session, direction, small=action == "a little more")
+                self.emit("action", direction.capitalize())
+            else:
+                self.status("Say scroll up or scroll down first.")
         elif action in SEARCH or action == "ask codex":
             self.request = Request(action, time.monotonic() + 20)
             self.emit("dictate", action)
@@ -416,6 +429,7 @@ class VoiceSession:
             self.status("No request to confirm.")
         else:
             run_local(self.session, action)
+            self.last_scroll = (action, time.monotonic() + 8) if action in SCROLL else None
             self.emit("action", action.capitalize())
 
     def stream(self, decoder, device):
