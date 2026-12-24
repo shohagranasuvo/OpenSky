@@ -117,6 +117,9 @@ class Takeover:
                         break
                     next_scan = time.monotonic() + 1
         if self.paused.is_set() and not self.closed.is_set():
+            if os.environ.get("OPENSKY_CONTROL"):
+                inform("Task paused. Open OpenSky to resume or stop.")
+                return
             inform("Input paused. Screen sharing is still on. Ctrl+Alt+X stops sharing.")
 
 

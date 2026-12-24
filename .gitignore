@@ -12,3 +12,6 @@ ocr/
 
 /models/
 *.wav
+
+!/sky.png
+!/docs/images/*.png

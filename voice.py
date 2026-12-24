@@ -63,26 +63,34 @@ ALIASES = {"open you tube": "open youtube", "open can va": "open canva",
 COMMANDS = {*SHORTCUTS, *SCROLL, *SEARCH, "ask codex", "stop", "pause",
             "confirm", "cancel", "show commands",
             *("open " + name for name in (*APPS, *SITES))}
-STOP = {"stop", "stop sharing", "stop listening", "sky stop", "open sky stop",
-        "sky stop sharing", "sky stop listening", "open sky stop sharing",
-        "open sky stop listening"}
-GRAMMAR = sorted({f"{prefix} {cmd}" for cmd in COMMANDS.union(ALIASES) if cmd != "open canva"
-                  for prefix in ("sky", "open sky")} | STOP | {"pause", "[unk]"})
+GRAMMAR = sorted({prefix + cmd for cmd in COMMANDS.union(ALIASES) if cmd != "open canva"
+                  for prefix in ("", "sky ", "open sky ")} | {"[unk]"})
 
 
 def command(heard):
     text = " ".join(re.sub(r"[.,!?]", " ", heard.lower()).split())
-    text = re.sub(r"^(?:hey )?(?:open ?)?sky(?:e)? ", "sky ", text)
-    text = text.replace("sky open the ", "sky open ").replace("sky open my ", "sky open ")
-    if text in STOP:
-        return "stop"
-    if text == "pause":
-        return "pause"
-    for prefix in ("open sky ", "sky "):
-        if text.startswith(prefix):
-            action = text.removeprefix(prefix)
-            action = ALIASES.get(action, action)
-            return action if action in COMMANDS else None
+    text = re.sub(r"^(?:hey )?(?:open ?)?sky(?:e)? ", "", text)
+    text = re.sub(r"^open (?:the|my) ", "open ", text)
+    action = ALIASES.get(text, text)
+    return action if action in COMMANDS else None
+
+
+def replacement(heard, previous):
+    """Recognize a short correction, never treat unrelated background speech as a task."""
+    text = " ".join(re.sub(r"[.,!?]", " ", heard.lower()).split())
+    text = re.sub(r"^(?:sky |no |actually |instead |i mean )+", "", text)
+    match = re.fullmatch(r"(?:(?:open|go to|switch to|change to|make that) )?"
+                         r"(facebook|face book|f ?b|youtube|you tube|y ?t)(?: instead)?", text)
+    if match:
+        site = "Facebook" if match[1].startswith("f") else "YouTube"
+        browser = " in Brave" if re.search(r"\bbrave\b", previous, re.I) else ""
+        if re.search(r"\b(?:youtube|you tube|y ?t)\b", previous, re.I) and site == "Facebook":
+            return ("If the YouTube video from this task is playing, pause it. "
+                    "Open Facebook" + browser + ". Leave other tabs unchanged.")
+        return "Open " + site + browser + "."
+    change = re.fullmatch(r"(?:change (?:the )?task to|instead do|switch task to) (.+)", text)
+    if change and 1 < len(change[1]) <= 300 and change[1].isprintable():
+        return change[1]
     return None
 
 
@@ -213,9 +221,10 @@ class Decoder:
         if not self.dictation:
             result = json.loads(self.rec.FinalResult())
             text = result.get("text", "")
-            score = min((w["conf"] for w in result.get("result", [])), default=0)
-            if command(text) in ("pause", "stop") or (command(text) and score >= .75):
-                return text, score
+            # A restricted grammar may drop the rest of a longer task.
+            # Only interruption commands can bypass full transcription.
+            if command(text) in ("pause", "stop"):
+                return text, 1.
         # Use the same bounded, in-memory utterance. Never write a recording.
         samples = np.frombuffer(self.audio, dtype="<i2").astype(np.float32)
         samples /= max(1000, float(np.max(np.abs(samples))) * 1.1)
@@ -239,7 +248,7 @@ class Decoder:
             if self.speech < 4 and self.quiet > 6:
                 self.speech = 0
                 self.audio = self.audio[-9 * self.FRAME:]
-            if len(self.audio) >= RATE * 2 * (18 if self.dictation else 8):
+            if len(self.audio) >= RATE * 2 * 18:
                 self.too_long = True
             if not self.too_long:
                 self.audio.extend(frame)
@@ -251,7 +260,7 @@ class Decoder:
                         self.rec.AcceptWaveform(frame if self.fed else bytes(self.audio))
                         self.fed = True
                         self.partial = json.loads(self.rec.PartialResult()).get("partial", "")
-            if self.speech >= 4 and self.quiet >= (24 if self.dictation else 16):
+            if self.speech >= 4 and self.quiet >= 24:
                 return self.finalize()
         return None
 
@@ -315,7 +324,9 @@ class VoiceSession:
         self.session = Session()
         self.resume = threading.Event()
         self.request = None
+        self.transfer = False
         self.review = ""
+        self.confirmed_task = ""
         self.done = "Microphone and screen sharing are off."
 
     def stop(self):
@@ -365,27 +376,44 @@ class VoiceSession:
             self.request.expires = time.monotonic() + 20
             self.emit("preview", text)
             return
+        if (not self.request and not action and math.isfinite(confidence)
+                and confidence >= .55 and text.isprintable() and not text.startswith("[")
+                and 1 <= len(text.strip()) <= 500 and any(c.isalpha() for c in text)):
+            self.request = Request("desktop task", time.monotonic() + 20, text.strip())
+            self.emit("task_preview", self.request.text)
+            return
+        if self.request and self.request.kind == "desktop task" and math.isfinite(confidence) and confidence >= .55:
+            changed = replacement(text, self.request.text)
+            if changed:
+                self.request = Request("desktop task", time.monotonic() + 20, changed)
+                self.emit("task_preview", changed)
+                return
         if not action or not math.isfinite(confidence) or confidence < .55:
             self.request = None
-            self.status(f"Heard “{text[:90]}”. Try “Sky open calculator”.")
+            self.status(f"Heard “{text[:90]}”. Try “open calculator”.")
             return
         if self.request:
             if action != "confirm":
                 self.request = None
-                self.status("Search cancelled. Say another command.")
+                self.status("Request cancelled. Say another command.")
                 return
             request, self.request = self.request, None
             self.session.screenshot()
             self.session.check(for_input=True)
+            if request.kind == "desktop task":
+                self.confirmed_task = request.text
+                if not self.transfer:
+                    self.stop()
+                return
             open_url(SEARCH[request.kind] + quote_plus(request.text))
             self.status("Search sent to the browser.")
         elif action in SEARCH or action == "ask codex":
             self.request = Request(action, time.monotonic() + 20)
             self.emit("dictate", action)
         elif action == "show commands":
-            self.emit("show", "Listening for “Sky”")
+            self.emit("show", "Listening for commands")
         elif action == "confirm":
-            self.status("No search to confirm.")
+            self.status("No request to confirm.")
         else:
             run_local(self.session, action)
             self.emit("action", action.capitalize())
@@ -402,7 +430,7 @@ class VoiceSession:
                 if self.interrupted():
                     break
                 if not started:
-                    self.status("Try “Sky open calculator”")
+                    self.status("Try “open calculator”")
                     started = True
                 now = time.monotonic()
                 if now >= check_at:
@@ -431,7 +459,7 @@ class VoiceSession:
                 except (GLib.Error, ValueError, RuntimeError) as error:
                     self.request = None
                     self.status(str(error))
-                if self.interrupted():
+                if self.confirmed_task or self.interrupted():
                     break
                 decoder.reset(bool(self.request and not self.request.text))
 
@@ -440,15 +468,16 @@ class VoiceSession:
         try:
             device = self.device
             check_device(device)
-            decoder = Decoder(self.interrupted)
+            decoder = self.decoder = Decoder(self.interrupted)
             if session.closed.is_set():
                 return
             self.emit("permission", "Select one monitor and allow keyboard and mouse control.")
-            session.start()
+            if not session.path:
+                session.start()
             if session.closed.is_set():
                 return
             session.monitor(ocr=False)
-            while not session.expired():
+            while not session.expired() and not self.confirmed_task:
                 if session.paused.is_set():
                     self.request = None
                     self.emit("paused", "Microphone off. Screen sharing is still on.")
@@ -466,6 +495,10 @@ class VoiceSession:
             self.done = str(error) or "Voice could not start. Check your audio and desktop session."
         finally:
             try:
-                session.close()
+                if not (self.transfer and self.confirmed_task and not session.closed.is_set()):
+                    session.close()
             finally:
-                self.emit("review" if self.review else "off", self.review or self.done)
+                if self.confirmed_task:
+                    self.emit("confirmed", self.confirmed_task)
+                else:
+                    self.emit("review" if self.review else "off", self.review or self.done)

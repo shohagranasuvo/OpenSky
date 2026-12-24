@@ -11,12 +11,13 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import voice
 from voice import VoiceSession, command
-from voice_window import terminal
+
 
 
 class FakeSession:
     def __init__(self):
         self.closed = threading.Event()
+        self.path = None
         self.paused = threading.Event()
         self.calls = []
         self.view = False
@@ -68,8 +69,67 @@ class Commands(unittest.TestCase):
         for phrase in phrases:
             self.run_voice.handle(phrase, 1)
 
+    @patch.object(voice, "Decoder")
+    @patch.object(voice, "check_device", return_value=1)
+    def test_full_task_handoff_reuses_grant(self, _, decoder):
+        from voice_window import Panel
+        task = "Open files and find my newest PDF."
+        self.run_voice.transfer = True
+        decoder.return_value.feed.side_effect = [(task, .9), ("Confirm.", .95)]
+        with patch.object(voice, "listen", return_value=(bytes(3200) for _ in range(2))):
+            self.run_voice.run()
+        self.assertIn(("task_preview", task), self.events)
+        self.assertEqual(self.events[-1], ("confirmed", task))
+        self.assertFalse(self.session.closed.is_set())
+        panel = Mock(current=self.run_voice, closing=False)
+        Panel.update(panel, self.run_voice, *self.events[-1])
+        panel.start_job.assert_called_once_with(task, voice=self.run_voice)
+
+    def test_task_requires_fresh_confirmation(self):
+        task = "Find my newest PDF"
+        self.say(task, "cancel", "confirm")
+        self.assertFalse(self.run_voice.confirmed_task)
+        self.say(task)
+        self.run_voice.request.expires = time.monotonic() - 1
+        self.say("confirm")
+        self.assertFalse(self.run_voice.confirmed_task)
+        self.say(task)
+        self.run_voice.handle("confirm", .2)
+        self.assertFalse(self.run_voice.confirmed_task)
+        self.say("[unclear speech]", "confirm")
+        self.assertFalse(self.run_voice.confirmed_task)
+
+    def test_full_transcript_overrides_short_guess(self):
+        decoder = Mock(dictation=False, too_long=False, audio=bytes(3200))
+        decoder.cancelled.return_value = False
+        decoder.rec.FinalResult.return_value = json.dumps({
+            "text": "open files", "result": [{"conf": .99}]})
+        task = "Open files and show my downloads."
+        decoder.whisper.transcribe.return_value = [Mock(text=task, probability=.9)]
+        self.assertEqual(voice.Decoder.finalize(decoder), (task, .9))
+
+    def test_text_without_voice(self):
+        from voice_window import Panel
+        panel = Mock(current=None)
+        launch = panel.start_job
+        panel.task.get_visible.return_value = False
+        panel.entry.get_text.return_value = "  "
+        Panel.send_text(panel)
+        launch.assert_not_called()
+        panel.entry.get_text.return_value = "  Open my Downloads folder  "
+        Panel.send_text(panel)
+        launch.assert_called_once_with("Open my Downloads folder")
+        panel.entry.set_text.assert_called_once_with("")
+    def test_optional_prefix(self):
+        for phrase in voice.COMMANDS | voice.ALIASES.keys():
+            for prefix in ("", "sky ", "open sky "):
+                self.assertEqual(command(prefix + phrase), voice.ALIASES.get(phrase, phrase))
+                if phrase != "open canva":
+                    self.assertIn(prefix + phrase, voice.GRAMMAR)
+        self.assertEqual(command("Open the calculator!"), "open calculator")
+
     def test_exact_commands(self):
-        for phrase in ("open calculator", "open sky", "sky", "sky open terminal",
+        for phrase in ("open terminal", "open files [unk]", "open sky", "sky", "sky open terminal",
                        "sky click approve", "sky open calculator then delete files",
                        "yesterday sky scroll up", "sky open files [unk]", "sky enter"):
             self.assertIsNone(command(phrase))
@@ -78,14 +138,14 @@ class Commands(unittest.TestCase):
 
     @patch.object(voice, "open_app")
     def test_app_requires_confidence_and_new_frame(self, launch):
-        self.run_voice.handle("sky open calculator", .25)
+        self.run_voice.handle("open calculator", .25)
         launch.assert_not_called()
-        self.say("sky open calculator")
+        self.say("open calculator")
         self.assertEqual(self.session.calls, ["frame", "check"])
         launch.assert_called_once_with("calculator")
 
     def test_shortcuts_and_scroll(self):
-        self.say("sky next tab", "sky scroll down")
+        self.say("next tab", "scroll down")
         self.assertEqual(self.session.calls[2][0], "keys")
         self.assertEqual(self.session.calls[-1], ("PointerAxisDiscrete", "ui", 0, 4))
         self.assertEqual(self.session.calls.count("frame"), 2)
@@ -122,14 +182,6 @@ class Commands(unittest.TestCase):
         launch.assert_not_called()
         self.assertEqual(self.run_voice.review, "sky open brave")
         self.assertTrue(self.session.closed.is_set())
-
-    @patch("voice_window.shutil.which", return_value="/usr/bin/xdg-terminal-exec")
-    @patch("voice_window.subprocess.Popen")
-    def test_confirmed_prompt_is_one_argument(self, proc, which):
-        request = "--help ; echo word with spaces"
-        terminal(request)
-        self.assertEqual(proc.call_args.args[0][-2:], ["--task", request])
-        self.assertFalse(proc.call_args.kwargs.get("shell", False))
 
     @patch.object(voice, "listen")
     @patch.object(voice, "Decoder")

@@ -13,7 +13,7 @@ fi
 /usr/bin/python3 -m venv --system-site-packages .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -I setup_voice.py
-for suite in test_setup.py test_live.py test_stream.py test_voice.py; do
+for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py; do
     .venv/bin/python -I "$suite"
 done
 .venv/bin/python -I - <<'PY'
@@ -45,14 +45,15 @@ fi
 for name in OpenSky opensky freeSky; do
     ln -sfn "$PWD/OpenSky" "$bin/$name"
 done
+install -Dm644 opensky.svg "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/opensky.svg"
 cat > "$entry" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=OpenSky
-Comment=Control Ubuntu with your voice
+Comment=Control Ubuntu by text or voice
 Exec=/bin/bash -lc "exec ~/.local/bin/OpenSky"
 Terminal=false
-Icon=audio-input-microphone
+Icon=opensky
 Categories=Utility;Accessibility;
 Keywords=OpenSky;Voice;Codex;Desktop;Screen;
 X-OpenSky-Launcher=true
