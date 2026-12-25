@@ -350,10 +350,24 @@ class Hub:
             self.publish("action.completed", message.rstrip("…") + " done.", state="PROCESSING",
                          tool=tool, timeline=False)
 
-    def approval(self, kind, title, detail="", options=("approve", "reject", "cancel")):
+    def companion(self, x, y):
+        """Where the next action lands, in screen pixels: the overlay's companion flies there.
+        Not kept in the timeline; it only moves the pointer drawing."""
+        if self.state["approval"]:
+            return None
+        return self.publish("companion.target", "", timeline=False,
+                            target={"x": round(float(x)), "y": round(float(y))})
+
+    def approval(self, kind, title, detail="", options=("approve", "reject", "cancel"), *, countdown=0, at=None):
+        """countdown: seconds until the request counts as declined (never as approved).
+        at: the screen point of the step it is about, for the companion's confirmation pill."""
         self._cancel_settle()
         request = {"id": uuid.uuid4().hex[:10], "kind": kind, "title": redact(title, 160),
                    "detail": redact(detail, 400), "options": list(options)}
+        if countdown:
+            request["deadline"] = time.time() + float(countdown)
+        if at:
+            request["at"] = {"x": round(float(at[0])), "y": round(float(at[1]))}
         self.publish("approval.required", request["title"], state="WAITING_FOR_APPROVAL",
                      approval=request)
         return request["id"]

@@ -365,6 +365,18 @@ class ActivityHub(unittest.TestCase):
         self.assertEqual(redact("Typed **DONE** in `editor`"), "Typed DONE in editor")
         self.assertEqual(redact("Opening Firefox…"), "Opening Firefox…")
 
+    def test_companion_targets_and_step_questions(self):
+        self.hub.companion(640.4, 399.6)
+        self.assertEqual((self.sent[-1]["type"], self.sent[-1]["target"]), ("companion.target", {"x": 640, "y": 400}))
+        self.assertNotIn("companion.target", [e["type"] for e in self.hub.timeline])
+        approval = self.hub.approval("confirm", "Allow OpenSky to click Delete?", countdown=60, at=(10, 20))
+        request = self.hub.pending(approval)
+        self.assertEqual(request["at"], {"x": 10, "y": 20})
+        self.assertAlmostEqual(request["deadline"] - __import__("time").time(), 60, delta=2)
+        count = len(self.sent)
+        self.hub.companion(1, 1)  # never moves away from an open question
+        self.assertEqual(len(self.sent), count)
+
     def test_typed_text_is_never_described(self):
         message = self.activity.describe_action("desktop_type", {"text": "secret words"})
         self.assertEqual(message, "Typing text…")

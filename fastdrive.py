@@ -500,6 +500,7 @@ class FastJob(Job):
         self.last_cmd = None          # cmd_id of the last line run, for ax_focus.after_cmd
         self.pause_reason = ""
         self.focus_misses = 0
+        self.targets = {}             # cmd_id -> screen point, so a question can be shown at its step
         self.lines = []               # (line, outcome) for diagnostics and history; no screen data
         self.prompts = 0
 
@@ -578,6 +579,12 @@ class FastJob(Job):
     def progress(self, text):
         self.steps.append(text)
         self.emit("progress", text)
+
+    def to_screen(self, executor, x, y):
+        """Frame pixels (what the brain sees) to screen pixels (what the overlay draws on)."""
+        frame_w, frame_h = executor.size
+        screen_w, screen_h = executor.desktop.logical or executor.desktop.native
+        return (x * screen_w / frame_w, y * screen_h / frame_h)
 
     def wait_for_panel(self, limit=.6):
         """OpenSky minimizes itself when a task starts; act only once it has let go of focus."""
@@ -703,6 +710,13 @@ class FastJob(Job):
                     self.says.append(text)
                     self.result = text
                     self.emit("progress", text)
+            elif kind == "computer.safety.started":
+                target = data.get("target") or {}
+                if isinstance(target.get("x"), (int, float)) and isinstance(target.get("y"), (int, float)):
+                    point = self.to_screen(executor, target["x"], target["y"])
+                    if isinstance(data.get("cmd_id"), str):
+                        self.targets[data["cmd_id"]] = point
+                    self.emit("target", point)
             elif kind == "computer.commands":
                 if self.run_commands(data, executor, asked, Paused):
                     return
@@ -801,13 +815,21 @@ class FastJob(Job):
             return
         event = self.answers[confirm_id] = threading.Event()
         self.prompts += 1
-        self.pending_confirm = {"id": confirm_id, "summary": str(data.get("summary", ""))[:200]}
+        try:
+            countdown = max(10.0, min(300.0, float(data.get("countdown_s") or 60)))
+        except (TypeError, ValueError):
+            countdown = 60.0
+        self.pending_confirm = {"id": confirm_id, "summary": str(data.get("summary", ""))[:200],
+                                "countdown": countdown, "at": self.targets.get(data.get("cmd_id"))}
         self.emit("confirm", self.pending_confirm)
-        limit = time.monotonic() + 300
+        limit = time.monotonic() + countdown  # the countdown the user sees; running out means no
         while not event.wait(.1):
             if self.cancel.is_set() or self.pause.is_set() or time.monotonic() > limit:
                 break
+        answered = event.is_set()
         approved = self.approvals.pop(confirm_id, False) is True and not self.cancel.is_set()
         self.answers.pop(confirm_id, None)
         self.pending_confirm = None
         self.send("confirm.reply", confirm_id=confirm_id, approved=approved)
+        if not answered and not self.cancel.is_set() and not self.pause.is_set():
+            self.emit("confirm_expired", confirm_id)

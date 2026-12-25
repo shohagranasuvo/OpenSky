@@ -1119,11 +1119,22 @@ class Panel:
             if not job.cancel.is_set() and not job.pause.is_set():
                 self.overlay.action(*value)
             return False
+        if kind == "confirm_expired":
+            pending = self.overlay.pending()
+            if pending and pending["kind"] == "confirm":
+                self.overlay.resolve("reject", "No answer in time. Skipped that step.")
+                self.title.set_text("Working…")
+            return False
+        if kind == "target":
+            if not job.cancel.is_set() and not job.pause.is_set():
+                self.overlay.companion(*value)
+            return False
         if kind == "confirm":
             if not job.cancel.is_set():
                 self.overlay.approval("confirm", f"Allow OpenSky to {value['summary'] or 'do this step'}?",
                                       "Fast Drive stopped before a sensitive step. Approve lets it do exactly "
-                                      "this once. Reject skips it. Cancel stops the task.")
+                                      "this once. Reject skips it. Cancel stops the task.",
+                                      countdown=value.get("countdown", 0), at=value.get("at"))
                 self.indicate("Review step")
                 self.title.set_text("Allow this step?")
                 self.log.set_text(value["summary"] or "A sensitive step")

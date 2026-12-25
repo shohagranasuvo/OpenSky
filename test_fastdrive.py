@@ -151,7 +151,23 @@ class Conversation(unittest.TestCase):
         job.confirm({"confirm_id": "k2", "summary": "Press Send", "countdown_s": 3})
         reply = json.loads(job.ws.send.call_args[0][0])
         self.assertTrue(reply["data"]["approved"])
-        job.emit.assert_any_call("confirm", {"id": "k2", "summary": "Press Send"})
+        job.emit.assert_any_call("confirm", {"id": "k2", "summary": "Press Send", "countdown": 10.0, "at": None})
+
+    def test_countdown_running_out_means_no(self):
+        job = self.job()
+        with patch.object(fastdrive.time, "monotonic", side_effect=[0.0, 0.0, 999.0, 999.0, 999.0, 999.0]):
+            job.confirm({"confirm_id": "k3", "summary": "Press Send", "countdown_s": 60, "cmd_id": "c1"})
+        reply = json.loads(job.ws.send.call_args[0][0])
+        self.assertFalse(reply["data"]["approved"])
+        job.emit.assert_any_call("confirm_expired", "k3")
+
+    def test_a_question_is_shown_at_its_step(self):
+        job = self.job()
+        job.targets["c9"] = (640.0, 400.0)
+        threading.Timer(.1, lambda: job.answer("k4", False)).start()
+        job.confirm({"confirm_id": "k4", "summary": "Click Delete", "countdown_s": 60, "cmd_id": "c9"})
+        job.emit.assert_any_call("confirm", {"id": "k4", "summary": "Click Delete", "countdown": 60.0,
+                                             "at": (640.0, 400.0)})
 
     def test_failed_line_is_reported_and_the_task_continues(self):
         from portal import Paused

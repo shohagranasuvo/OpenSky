@@ -129,3 +129,67 @@
 .opensky-stop { background-color: rgba(239, 68, 68, 0.85); color: #ffffff; }
 .opensky-stop:hover, .opensky-stop:focus { background-color: #ef4444; }
 .opensky-hint { font-size: 8.5pt; color: rgba(238, 243, 255, 0.6); }
+
+/* Companion pill: Freefall's label pill under the Drop. */
+.opensky-companion-pill {
+    background-color: rgba(29, 31, 38, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 999px;
+    padding: 4px 10px 4px 8px;
+    spacing: 6px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+}
+.opensky-companion-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 4px;
+    background-color: #FF6233;
+}
+.opensky-companion-label {
+    color: #F3F4F7;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+/* Confirmation pill: Freefall's question at the step, with a countdown. */
+.opensky-confirm-pill {
+    background-color: rgba(29, 31, 38, 0.94);
+    border: 1px solid rgba(242, 166, 0, 0.55);
+    border-radius: 999px;
+    padding: 5px 6px 5px 12px;
+    spacing: 8px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+.opensky-confirm-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background-color: #F2A600;
+}
+.opensky-confirm-summary {
+    color: #F3F4F7;
+    font-size: 12.5px;
+    font-weight: 600;
+    max-width: 320px;
+}
+.opensky-confirm-count {
+    color: #A4A9B5;
+    font-size: 11px;
+    font-feature-settings: "tnum";
+}
+.opensky-confirm-skip, .opensky-confirm-now {
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}
+.opensky-confirm-skip {
+    color: #F3F4F7;
+    background-color: rgba(255, 255, 255, 0.10);
+}
+.opensky-confirm-skip:hover { background-color: rgba(255, 255, 255, 0.18); }
+.opensky-confirm-now {
+    color: #15171C;
+    background-color: #FF7246;
+}
+.opensky-confirm-now:hover { background-color: #FF9C73; }

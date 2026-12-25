@@ -1,6 +1,7 @@
 // OpenSky Live Activity: a floating capsule at the top centre of the screen.
 // It shows only what the OpenSky app reports over its private D-Bus channel.
 // Nothing here simulates progress: every state, message and waveform bar comes from an event.
+import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -68,6 +69,342 @@ class OpenSkyWave extends St.DrawingArea {
         });
         cr.fill();
         cr.$dispose();
+    }
+});
+
+// ---- companion: Freefall's "Drop", ported ------------------------------------------
+// A pointer that glides on an arc to where the next action lands, with a trail and a state
+// pill. Design tokens, shape and flight math follow Freefall's Theme.swift, BuddyViews.swift
+// and Flight.swift (MIT). It never takes input, and it fades soon after landing because the
+// shared screen includes GNOME Shell: the planner must see the app, not the companion.
+const DROP = {size: 28, pad: 6, tip: 3, pillGap: 37, trail: 12, trailStep: 0.022, maxTilt: 40,
+    speed: 1.6, hold: 0.7, fade: 0.4};
+const STATE_COLORS = {  // [hi, base, deep] in 0..1
+    canopy: [[1.0, 0.561, 0.380], [1.0, 0.384, 0.200], [0.890, 0.290, 0.110]],
+    hold: [[0.949, 0.651, 0.0], [0.949, 0.651, 0.0], [0.831, 0.541, 0.0]],
+    cutaway: [[0.890, 0.212, 0.353], [0.890, 0.212, 0.353], [0.890, 0.212, 0.353]],
+};
+const DROP_STATE = {WAITING_FOR_APPROVAL: 'hold', PAUSED: 'hold', WAITING_FOR_INPUT: 'hold', ERROR: 'cutaway'};
+
+function easeInOutCubic(u) {
+    return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+}
+
+export function planFlight(s, t, now) {
+    const dx = t.x - s.x, dy = t.y - s.y;
+    const d = Math.max(0.001, Math.hypot(dx, dy));
+    const mid = {x: (s.x + t.x) / 2, y: (s.y + t.y) / 2};
+    let n = {x: -dy / d, y: dx / d};  // the normal that points up the screen
+    if (n.y > 0 || (n.y === 0 && n.x > 0))
+        n = {x: -n.x, y: -n.y};
+    const lift = Math.min(d * 0.22, 110);
+    return {start: s, control: {x: mid.x + n.x * lift, y: mid.y + n.y * lift}, end: t,
+        duration: Math.min(Math.max(d / 900, 0.55), 1.2) / DROP.speed, startTime: now};
+}
+
+export function flightPose(f, time) {
+    const u = Math.min(Math.max((time - f.startTime) / f.duration, 0), 1);
+    const e = easeInOutCubic(u);
+    const a = (1 - e) * (1 - e), b = 2 * (1 - e) * e, c = e * e;
+    const point = {x: a * f.start.x + b * f.control.x + c * f.end.x,
+        y: a * f.start.y + b * f.control.y + c * f.end.y};
+    const tx = 2 * (1 - e) * (f.control.x - f.start.x) + 2 * e * (f.end.x - f.control.x);
+    const ty = 2 * (1 - e) * (f.control.y - f.start.y) + 2 * e * (f.end.y - f.control.y);
+    let angle = Math.atan2(ty, tx) * 180 / Math.PI + 135;
+    while (angle > 180)
+        angle -= 360;
+    while (angle < -180)
+        angle += 360;
+    const w = Math.sin(Math.PI * u);
+    return {point, tilt: Math.max(-DROP.maxTilt, Math.min(DROP.maxTilt, angle * w)), scale: 1 + 0.12 * w, u};
+}
+
+const Drop = GObject.registerClass(
+class OpenSkyDrop extends St.DrawingArea {
+    _init() {
+        const side = DROP.size + DROP.pad * 2;
+        super._init({width: side, height: side, reactive: false});
+        this.tilt = 0;
+        this.colors = STATE_COLORS.canopy;
+    }
+
+    vfunc_repaint() {
+        const cr = this.get_context();
+        const o = DROP.pad, tip = o + DROP.tip;
+        cr.translate(tip, tip);
+        cr.rotate(this.tilt * Math.PI / 180);
+        cr.translate(-tip, -tip);
+        // Freefall's DropShape: a point at the top left, a round body at the bottom right.
+        const a0 = Math.atan2(7.34 - 16, 18.43 - 16), a1 = Math.atan2(18.43 - 16, 7.34 - 16);
+        cr.moveTo(o + 3, o + 3);
+        cr.lineTo(o + 18.43, o + 7.34);
+        cr.arc(o + 16, o + 16, 9, a0, a1);
+        cr.closePath();
+        const [hi, base, deep] = this.colors;
+        const gradient = new Cairo.LinearGradient(o, o, o + DROP.size, o + DROP.size);
+        gradient.addColorStopRGBA(0, ...hi, 1);
+        gradient.addColorStopRGBA(0.55, ...base, 1);
+        gradient.addColorStopRGBA(1, ...deep, 1);
+        cr.setSource(gradient);
+        cr.fillPreserve();
+        cr.setSourceRGBA(1, 1, 1, 0.92);
+        cr.setLineWidth(1.5);
+        cr.stroke();
+        cr.$dispose();
+    }
+});
+
+export const Companion = GObject.registerClass(
+class OpenSkyCompanion extends St.Widget {
+    _init() {
+        super._init({reactive: false, visible: false, opacity: 0,
+            layout_manager: new Clutter.FixedLayout()});
+        this._trail = [];
+        for (let i = 0; i < DROP.trail; i++) {
+            const dot = new St.Widget({reactive: false, visible: false});
+            this._trail.push(dot);
+            this.add_child(dot);
+        }
+        this._drop = new Drop();
+        this.add_child(this._drop);
+        this._pill = new St.BoxLayout({style_class: 'opensky-companion-pill', reactive: false});
+        this._pillDot = new St.Widget({style_class: 'opensky-companion-dot', y_align: Clutter.ActorAlign.CENTER});
+        this._pillLabel = new St.Label({style_class: 'opensky-companion-label', y_align: Clutter.ActorAlign.CENTER});
+        this._pill.add_child(this._pillDot);
+        this._pill.add_child(this._pillLabel);
+        this.add_child(this._pill);
+        this._tip = null;
+        this._flight = null;
+        this._landed = 0;
+        this._tick = 0;
+        this._state = 'IDLE';
+        this._kind = 'canopy';
+        this._holding = false;
+        this.connect('destroy', () => {
+            if (this._tick)
+                GLib.source_remove(this._tick);
+            this._tick = 0;
+        });
+    }
+
+    setState(state, word) {
+        this._state = state;
+        const kind = DROP_STATE[state] || 'canopy';
+        if (kind !== this._kind) {
+            this._kind = kind;
+            this._drop.colors = STATE_COLORS[kind];
+            this._drop.queue_repaint();
+        }
+        this._pillLabel.text = word || '';
+        this._pillDot.style = `background-color: ${{canopy: '#FF6233', hold: '#F2A600', cutaway: '#E3365A'}[kind]};`;
+        if (['IDLE', 'COMPLETED', 'DISCONNECTED'].includes(state))
+            this._hide();
+    }
+
+    setConfirm(request, pill) {
+        if (request && request.kind === 'confirm' && request.at) {
+            this._holding = true;
+            const at = request.at;
+            if (!this._tip || Math.hypot(this._tip.x - at.x, this._tip.y - at.y) > 2 || !this.visible)
+                this.flyTo(at.x, at.y);
+            pill.show_for(request, at);
+        } else {
+            pill.dismiss();
+            if (this._holding) {
+                this._holding = false;
+                this._landed = GLib.get_monotonic_time() / 1e6;
+                if (!this._tick && this.visible)
+                    this._tick = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => this._step());
+            }
+        }
+    }
+
+    flyTo(x, y) {
+        const now = GLib.get_monotonic_time() / 1e6;
+        const animate = St.Settings.get().enable_animations;
+        if (!this._tip) {
+            const [px, py] = global.get_pointer();
+            this._tip = {x: px, y: py};
+        }
+        const from = this._flight ? flightPose(this._flight, now).point : this._tip;
+        this._flight = animate ? planFlight(from, {x, y}, now) : null;
+        this._tip = {x, y};
+        this._landed = animate ? 0 : now;
+        this.visible = true;
+        this.opacity = 255;
+        this._frame(now);
+        if (!this._tick)
+            this._tick = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => this._step());
+    }
+
+    _step() {
+        const now = GLib.get_monotonic_time() / 1e6;
+        if (!this._frame(now)) {
+            this._tick = 0;
+            return GLib.SOURCE_REMOVE;
+        }
+        return GLib.SOURCE_CONTINUE;
+    }
+
+    // Draws one frame; false when there is nothing left to animate.
+    _frame(now) {
+        let point = this._tip, tilt = 0, scale = 1;
+        if (this._flight) {
+            const pose = flightPose(this._flight, now);
+            ({point, tilt, scale} = pose);
+            this._drawTrail(now);
+            if (pose.u >= 1) {
+                this._flight = null;
+                this._landed = now;
+                this._drawTrail(null);
+            }
+        }
+        this._drop.tilt = tilt;
+        this._drop.set_pivot_point(0.22, 0.22);
+        this._drop.set_scale(scale, scale);
+        this._drop.set_position(Math.round(point.x - DROP.pad - DROP.tip), Math.round(point.y - DROP.pad - DROP.tip));
+        this._drop.queue_repaint();
+        const [, pillWidth] = this._pill.get_preferred_width(-1);
+        const body = {x: point.x + 13, y: point.y + 13};
+        const monitor = Main.layoutManager.primaryMonitor;
+        let px = body.x - pillWidth / 2, py = body.y + DROP.pillGap - 12;
+        if (monitor) {
+            px = Math.max(monitor.x + 8, Math.min(px, monitor.x + monitor.width - pillWidth - 8));
+            if (py + 30 > monitor.y + monitor.height - 8)
+                py = body.y - DROP.pillGap - 12;
+        }
+        this._pill.set_position(Math.round(px), Math.round(py));
+        this._pill.visible = Boolean(this._pillLabel.text);
+        if (this._holding && !this._flight) {
+            this.opacity = 255;
+            return false;  // stays at the step until the question is answered
+        }
+        if (this._landed) {
+            const since = now - this._landed;
+            if (since >= DROP.hold + DROP.fade) {
+                this._hide();
+                return false;
+            }
+            this.opacity = since <= DROP.hold ? 255 : Math.round(255 * (1 - (since - DROP.hold) / DROP.fade));
+        }
+        return true;
+    }
+
+    _drawTrail(now) {
+        this._trail.forEach((dot, i) => {
+            const t = now === null ? null : now - (i + 1) * DROP.trailStep;
+            if (t === null || !this._flight || t <= this._flight.startTime) {
+                dot.visible = false;
+                return;
+            }
+            const k = i / (DROP.trail - 1);
+            const size = Math.max(1, Math.round(7 - 6 * k));
+            const p = flightPose(this._flight, t).point;
+            dot.style = `background-color: rgba(255, 98, 51, ${(0.45 * (1 - k)).toFixed(2)}); ` +
+                `border-radius: ${size}px;`;
+            dot.set_size(size, size);
+            dot.set_position(Math.round(p.x - size / 2), Math.round(p.y - size / 2));
+            dot.visible = true;
+        });
+    }
+
+    _hide() {
+        this._flight = null;
+        this._landed = 0;
+        this.opacity = 0;
+        this.visible = false;
+        this._drawTrail(null);
+    }
+
+});
+
+// Freefall's confirmation pill: the question at the step it is about, under the Drop, with a
+// countdown. Running out of time means no (OpenSky's job enforces the same deadline).
+export const ConfirmPill = GObject.registerClass(
+class OpenSkyConfirmPill extends St.BoxLayout {
+    _init(extension) {
+        super._init({style_class: 'opensky-confirm-pill', reactive: true, visible: false});
+        this._extension = extension;
+        this._request = null;
+        this._timer = 0;
+        const dot = new St.Widget({style_class: 'opensky-confirm-dot', y_align: Clutter.ActorAlign.CENTER});
+        this._summary = new St.Label({style_class: 'opensky-confirm-summary', y_align: Clutter.ActorAlign.CENTER});
+        this._summary.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this._count = new St.Label({style_class: 'opensky-confirm-count', y_align: Clutter.ActorAlign.CENTER});
+        this._skip = new St.Button({style_class: 'opensky-confirm-skip', label: 'Skip', can_focus: true,
+            accessible_name: 'Skip this step'});
+        this._now = new St.Button({style_class: 'opensky-confirm-now', label: 'Now', can_focus: true,
+            accessible_name: 'Allow this step now'});
+        this._skip.connect('clicked', () => this._answer('reject'));
+        this._now.connect('clicked', () => this._answer('approve'));
+        for (const child of [dot, this._summary, this._count, this._skip, this._now])
+            this.add_child(child);
+        this.connect('destroy', () => this._stopTimer());
+    }
+
+    show_for(request, tip) {
+        const changed = this._request?.id !== request.id;
+        this._request = request;
+        this._summary.text = request.title.replace(/^Allow OpenSky to /, '').replace(/\?$/, '');
+        this.visible = true;
+        this._place(tip);
+        this._tickCount();
+        if (changed || !this._timer)
+            this._startTimer();
+    }
+
+    dismiss() {
+        this._request = null;
+        this.visible = false;
+        this._stopTimer();
+    }
+
+    _answer(action) {
+        const request = this._request;
+        if (!request)
+            return;
+        this._skip.reactive = this._now.reactive = false;
+        this._extension.command(action, request.id, () => {
+            this._skip.reactive = this._now.reactive = true;
+        });
+    }
+
+    _place(tip) {
+        const monitor = Main.layoutManager.primaryMonitor;
+        const [, width] = this.get_preferred_width(-1);
+        const [, height] = this.get_preferred_height(width);
+        const body = {x: tip.x + 13, y: tip.y + 13};
+        let x = body.x - width / 2, y = body.y + DROP.pillGap - height / 2;
+        if (monitor) {
+            const margin = 8;
+            x = width >= monitor.width - 2 * margin ? monitor.x + monitor.width - margin - width
+                : Math.max(monitor.x + margin, Math.min(x, monitor.x + monitor.width - margin - width));
+            if (y + height > monitor.y + monitor.height - margin)
+                y = body.y - DROP.pillGap - height / 2;
+            y = Math.max(monitor.y + margin, Math.min(y, monitor.y + monitor.height - margin - height));
+        }
+        this.set_position(Math.round(x), Math.round(y));
+    }
+
+    _tickCount() {
+        const deadline = this._request?.deadline;
+        this._count.visible = Boolean(deadline);
+        if (deadline)
+            this._count.text = `${Math.max(0, Math.ceil(deadline - Date.now() / 1000))}s`;
+    }
+
+    _startTimer() {
+        this._stopTimer();
+        this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+            this._tickCount();
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
+    _stopTimer() {
+        if (this._timer)
+            GLib.source_remove(this._timer);
+        this._timer = 0;
     }
 });
 
@@ -327,6 +664,11 @@ class OpenSkyOverlay extends St.BoxLayout {
     // ---- events ----------------------------------------------------------------------
     apply(event) {
         const s = this._state;
+        if (event.type === 'companion.target') {
+            if (event.target && this._extension.companion)
+                this._extension.companion.flyTo(event.target.x, event.target.y);
+            return;
+        }
         if (event.type === 'snapshot') {
             Object.assign(s, event);
             s.timeline = event.timeline || [];
@@ -348,8 +690,13 @@ class OpenSkyOverlay extends St.BoxLayout {
                 s.timeline = s.timeline.slice(-14);
             }
         }
+        this._extension.companion?.setState(s.state, LABELS[s.state] || '');
+        if (this._extension.companion && this._extension.confirmPill)
+            this._extension.companion.setConfirm(s.approval, this._extension.confirmPill);
         // Expand for questions and approvals; collapse again afterwards unless pinned.
-        const needsUser = Boolean(s.approval) || s.state === 'WAITING_FOR_INPUT';
+        // A step question with a place on screen is asked by the pill there, not the panel.
+        const atStep = Boolean(s.approval && s.approval.kind === 'confirm' && s.approval.at);
+        const needsUser = (Boolean(s.approval) && !atStep) || s.state === 'WAITING_FOR_INPUT';
         if (needsUser && !this._expanded)
             this.toggleExpanded(false, true);
         else if (!needsUser && this._autoExpanded && !this._pinned)
@@ -358,6 +705,7 @@ class OpenSkyOverlay extends St.BoxLayout {
     }
 
     disconnected() {
+        this._extension.confirmPill?.dismiss();
         Object.assign(this._state, {state: 'DISCONNECTED', message: 'OpenSky is not running. Click to open.',
             approval: null, controls: {}, mic: 'off', controlling: false, partial: ''});
         if (this._autoExpanded)
@@ -471,6 +819,12 @@ export default class OpenSkyActivity extends Extension {
         this._cancellable = new Gio.Cancellable();
         this._overlay = new Overlay(this);
         Main.layoutManager.addTopChrome(this._overlay, {trackFullscreen: true});
+        // Not chrome: it adds no input region, so it can never take a click.
+        this.companion = new Companion();
+        Main.layoutManager.uiGroup.add_child(this.companion);
+        // The pill takes clicks, so it is chrome; hidden chrome adds no input region.
+        this.confirmPill = new ConfirmPill(this);
+        Main.layoutManager.addTopChrome(this.confirmPill);
 
         this._signals = [];
         const watch = (object, signal, callback) => this._signals.push([object, object.connect(signal, callback)]);
@@ -542,6 +896,13 @@ export default class OpenSkyActivity extends Extension {
         for (const [object, id] of this._signals || [])
             object.disconnect(id);
         this._signals = [];
+        this.companion?.destroy();
+        this.companion = null;
+        if (this.confirmPill) {
+            Main.layoutManager.removeChrome(this.confirmPill);
+            this.confirmPill.destroy();
+        }
+        this.confirmPill = null;
         if (this._overlay) {
             Main.layoutManager.removeChrome(this._overlay);
             this._overlay.destroy();

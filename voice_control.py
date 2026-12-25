@@ -29,8 +29,12 @@ class VoiceJob(Job):
             if not self.pending:
                 self.emit(kind, value)
             return
-        if kind == "confirm":  # Fast Drive asks before a sensitive step; never swallow it
+        if kind in ("confirm", "confirm_expired"):  # Fast Drive's questions; never swallow them
             self.emit(kind, value)
+            return
+        if kind == "target":  # where the next action lands, for the overlay's companion
+            if not self.pending:
+                self.emit(kind, value)
             return
         if kind == "progress":
             if not self.pending:

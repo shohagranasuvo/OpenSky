@@ -280,6 +280,40 @@ def main():
         shot(session, "03-executing")
         check("executing shows the real action", has("Working") and has("Opening Firefox"))
 
+        # Companion (Freefall's Drop): flies to the action target, then fades so the planner's
+        # frames show the app, not the pointer drawing.
+        def orange_near(path, x, y):
+            from PIL import Image
+            with Image.open(path) as image:
+                sx = image.width / (session.logical or session.native)[0]
+                box = image.convert("RGB").crop((int(x * sx), int(y * sx), int((x + 30) * sx), int((y + 30) * sx)))
+                return sum(1 for r, g, b in box.getdata() if r > 200 and 60 < g < 160 and b < 110)
+        hub.companion(900, 420)
+        pump(.9)
+        landed = orange_near(shot(session, "03b-companion"), 900, 420)
+        check("companion lands on the action target", landed > 40, f"{landed} orange pixels")
+        pump(1.4)
+        faded = orange_near(shot(session, "03c-companion-faded"), 900, 420)
+        check("companion fades after landing", faded < 5, f"{faded} orange pixels")
+
+        # Confirmation pill at the step: Skip and Now, a countdown, and no panel pop-up.
+        asked = hub.approval("confirm", "Allow OpenSky to click “Delete”?", "Fast Drive stopped.",
+                             countdown=60, at=(700, 360))
+        pump(1.2)
+        shot(session, "03d-confirm-pill")
+        now_button = find("Allow this step now")
+        check("confirmation pill at the step", now_button and find("Skip this step") and has("s"),
+              f"{now_button}")
+        check("step question does not open the panel", not find("Reject"))
+        if now_button:
+            session.screenshot()  # sets the pointer's coordinate space
+            session.pointer(*now_button, "left")
+            pump(.8)
+        check("Now reaches OpenSky as approve", ("approve", asked) in commands, f"{commands[-1:]}")
+        hub.resolve("approve", "Approved once.")
+        pump(.6)
+        check("pill closes after the answer", not find("Allow this step now"))
+
         hub.action("started", "desktop_type", {"text": "my password is hunter2"})
         shot(session, "04-typing")
         check("typed text never shown", has("Typing text") and not has("hunter2"))
