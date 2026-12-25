@@ -168,6 +168,15 @@ class Conversation(unittest.TestCase):
         job.confirm({"confirm_id": "k9", "summary": "press return", "countdown_s": 30})
         self.assertEqual(order, ["stop watching", "confirm", "answer", "watch again"])
 
+    def test_waits_after_return_across_messages(self):
+        """The brain sends one line per message, so keys typed right after Return were lost."""
+        job, executor = self.job(), Mock(size=(100, 100))
+        with patch.object(fastdrive.time, "sleep") as sleep:
+            for number, line in enumerate(("press return", 'type "36*3"')):
+                job.run_commands({"cmds": [{"cmd_id": str(number), "line": line}]}, executor,
+                                 time.monotonic(), PermissionError)
+        sleep.assert_called_once_with(fastdrive.SETTLE)
+
     def test_a_small_miss_does_not_end_the_task(self):
         """The brain ends a Drive task on every error except this one word."""
         job, executor = self.job(), Mock(size=(100, 100))

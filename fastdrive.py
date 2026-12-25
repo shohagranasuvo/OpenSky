@@ -807,6 +807,7 @@ class FastJob(Job):
         self.last_cmd = None          # cmd_id of the last line run, for ax_focus.after_cmd
         self.pause_reason = ""
         self.focus_misses = 0
+        self.previous = ""            # the last verb; the brain sends one line per message
         self.misses = 0               # lines in a row that could not be carried out
         self.targets = {}             # cmd_id -> screen point, so a question can be shown at its step
         self.lines = []               # (line, outcome) for diagnostics and history; no screen data
@@ -1110,11 +1111,10 @@ class FastJob(Job):
     def run_commands(self, data, executor, asked, Paused):
         """Run each line in order and report. True when the user took over."""
         results = []
-        previous = ""
         for cmd in data.get("cmds", []):
             if self.cancel.is_set():
                 break
-            if previous in SETTLES:
+            if self.previous in SETTLES:
                 # A calculator replaces its entry after Return; text typed in the same
                 # instant was lost in the nested benchmark (chain case).
                 time.sleep(SETTLE)
@@ -1128,7 +1128,7 @@ class FastJob(Job):
                 verb = ((tokens(cmd.get("line", "")) or ["?"])[0]).lower()
             except LineError:
                 verb = "?"
-            previous = verb
+            self.previous = verb
             spec = None
             if verb in DRAW_WORDS:
                 spec = drawing(cmd.get("line", ""), executor.size,
