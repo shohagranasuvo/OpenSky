@@ -77,7 +77,7 @@ def inform(message):
 
 
 EVENT = struct.Struct("llHHi")        # struct input_event: time, type, code, value
-SYN, KEY, REL, ABS = 0, 1, 2, 3
+EV_SYN, EV_KEY, EV_REL, EV_ABS = 0, 1, 2, 3   # not KEY: that is the stop shortcut above
 BTN_TOUCH = 0x14a
 TOOLS = range(0x140, 0x150)           # finger, palm, double-tap…: contact, not a decision
 BUTTONS = range(0x110, 0x118)
@@ -119,9 +119,9 @@ class Hand:
         if now - self.since > WINDOW:
             self.travel, self.since, self.origin = 0, now, {}
         for _, _, kind, code, value in EVENT.iter_unpack(data):
-            if kind == SYN and code == 3:            # events were lost, so there were many
+            if kind == EV_SYN and code == 3:            # events were lost, so there were many
                 return "used the mouse or keyboard"
-            if kind == KEY and code == BTN_TOUCH:
+            if kind == EV_KEY and code == BTN_TOUCH:
                 if value and self.direct:
                     return "touched the screen"
                 if value:
@@ -130,15 +130,15 @@ class Hand:
                     return "tapped the touchpad"
                 else:
                     self.touched = None
-            elif kind == KEY and value == 1 and code not in TOOLS:
+            elif kind == EV_KEY and value == 1 and code not in TOOLS:
                 return "clicked" if code in BUTTONS else "pressed a key"
-            elif kind == REL and code in (0, 1):
+            elif kind == EV_REL and code in (0, 1):
                 self.travel += abs(value)
                 if self.travel >= MOVE_COUNTS:
                     return "moved the pointer"
-            elif kind == REL and value:
+            elif kind == EV_REL and value:
                 return "scrolled"
-            elif kind == ABS and code in self.limits:
+            elif kind == EV_ABS and code in self.limits:
                 if abs(value - self.origin.setdefault(code, value)) >= self.limits[code]:
                     return "moved the pointer"
         return ""

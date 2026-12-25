@@ -1,11 +1,13 @@
 """Local, bounded screen analysis. No saved frames, text history, or network calls."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import io
 from pathlib import Path
+import re
 import subprocess
 import threading
 import time
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageOps
 
 BASE = Path(__file__).resolve().parent / "ocr/usr"
 if not (BASE / "bin/tesseract").is_file():
@@ -41,8 +43,46 @@ class Line:
     bounds: tuple
 
 
-def recognize(image, cancelled):
-    """Run a single local OCR child on a pipe. Cancel the child when sharing ends."""
+def labels_at(image, x, y, cancelled):
+    """What the button or link under a point may say, read at two sizes: a button-sized cut
+    reads coloured buttons that a wider one misses, a wider one keeps long labels whole."""
+    scale_up = image.width / 1920
+    with ThreadPoolExecutor(2) as pool:
+        found = pool.map(lambda reach: label_at(image, x, y, cancelled, *(n * scale_up for n in reach)),
+                         ((75, 18), (170, 26)))
+        return [label for label in found if label]
+
+
+def label_at(image, x, y, cancelled, across=170, down=26):
+    """The words around a point: the run of words on that row, ended by any gap wider than a
+    space. "" when nothing readable is there."""
+    left, top = max(0, int(x - across)), max(0, int(y - down))
+    crop = image.crop((left, top, min(image.width, int(x + across)), min(image.height, int(y + down))))
+    px, py = (x - left) * 2, (y - top) * 2
+    crop = ImageOps.autocontrast(crop.resize((crop.width * 2, crop.height * 2), Image.Resampling.BICUBIC).convert("L"))
+    size = crop.size
+    row = []
+    for word in recognize(crop, cancelled, words=True):
+        l, t, r, b = scale(word.bounds, (10000, 10000), size)
+        if t - 8 <= py <= b + 8 and re.search(r"\w", word.text):
+            row.append((l, r, b - t, word.text))
+    row.sort()
+    if not row:
+        return ""
+    nearest = min(range(len(row)), key=lambda i: max(row[i][0] - px, px - row[i][1], 0))
+    space = max(14, row[nearest][2])
+    if max(row[nearest][0] - px, px - row[nearest][1], 0) > space * 2.5:
+        return ""
+    first = last = nearest
+    while first and row[first][0] - row[first - 1][1] < space:
+        first -= 1
+    while last + 1 < len(row) and row[last + 1][0] - row[last][1] < space:
+        last += 1
+    return " ".join(word for *_, word in row[first:last + 1])
+
+
+def recognize(image, cancelled, words=False):
+    """Lines of text, or each word on its own with `words`. Run a single local OCR child on a pipe. Cancel the child when sharing ends."""
     if cancelled.is_set():
         return []
     image.thumbnail((2200, 1500), Image.Resampling.BILINEAR)
@@ -83,6 +123,9 @@ def recognize(image, cancelled):
         x, y, w, h = map(int, fields[6:10])
         groups.setdefault(tuple(fields[1:5]), []).append((word,x,y,x+w,y+h))
     lines = []
+    if words:
+        return [Line(word, scale(tuple(box), image.size, (10000, 10000)))
+                for row in groups.values() for word, *box in row]
     for words in groups.values():
         words, left, top, right, bottom = zip(*words)
         box = (min(left), min(top), max(right), max(bottom))

@@ -519,6 +519,102 @@ class QuitAll(unittest.TestCase):
         self.assertIn('event.strip() == "quit"', source)
 
 
+class StopShortcut(unittest.TestCase):
+    def test_constants_survive(self):
+        """The input-event names once overwrote KEY: hands-free then refused to start."""
+        import interrupt
+        self.assertEqual(interrupt.KEY, "<Control><Alt>x")
+        self.assertEqual((interrupt.EV_KEY, interrupt.EV_REL, interrupt.EV_ABS), (1, 2, 3))
+
+    def test_installed_shortcut_is_recognized(self):
+        import interrupt
+        stored = {"command": interrupt.STOP_COMMAND, "binding": "<Control><Alt>x"}
+        with patch.object(interrupt, "Gio") as gio:
+            gio.Settings.new.return_value.get_strv.return_value = [interrupt.LOCATION]
+            gio.Settings.new_with_path.return_value.get_string.side_effect = stored.get
+            self.assertTrue(interrupt.shortcut())
+
+
+class InstantRequests(unittest.TestCase):
+    def test_no_planner_needed(self):
+        import voice
+        go = voice.direct_requests
+        self.assertEqual(go("Open Brave browser and go to Instagram."), voice.Launch("instagram", "brave"))
+        self.assertEqual(go("Go to ChatGPT."), voice.Launch("chatgpt"))
+        self.assertEqual(go("Go to my LinkedIn profile"), voice.Launch("linkedin profile"))
+        self.assertEqual(go("Search for cats on YouTube"), voice.Launch("youtube", "", "cats"))
+        chain = go("Open Brave browser and go to Instagram, then go to my LinkedIn profile")
+        self.assertEqual((chain.name, chain.then), ("instagram", (voice.Launch("linkedin profile", "brave"),)))
+        self.assertEqual(chain.words(), "Opening Instagram, then opening your LinkedIn profile")
+
+    def test_anything_more_goes_to_the_planner(self):
+        import voice
+        for text in ("Go to ChatGPT and search a research topic.", "Open Instagram and like the first post",
+                     "Open Brave browser and go to Instagram, then message Sarah", "Go to evil.example",
+                     "Search for cats on YouTube and play the first one", "Do not open Instagram"):
+            self.assertIsNone(voice.direct_requests(text), text)
+
+    def test_search_words_are_only_a_parameter(self):
+        import voice
+        with patch.object(voice, "open_url") as opened:
+            voice.direct_requests("Search https://evil.example/?a=b&c on Google").execute()
+        url = opened.call_args[0][0]
+        self.assertTrue(url.startswith("https://www.google.com/search?q="))
+        self.assertNotIn("/", url[len("https://www.google.com/search?q="):])
+
+
+class QuickSpeech(unittest.TestCase):
+    def test_automatic_uses_the_quick_model_for_english(self):
+        for language, wanted in (("en", "local-whisper-base-en"), ("bn", ""), ("", "")):
+            with patch("model_info.selected_model", side_effect=lambda kind, default="": language), \
+                    patch("model_info.AUDIO_MODEL", "voice-online"), \
+                    patch.object(speech_models, "installed", return_value=True):
+                self.assertEqual(speech_models.effective(""), wanted)
+
+    def test_site_names_are_spelled(self):
+        fix = lambda text: speech_models.NAMES.sub(
+            lambda m: speech_models.SPELLING[__import__("re").sub(r"\W", "", m[0]).lower()], text)
+        self.assertEqual(fix("Go to chat GPT and linked in."), "Go to ChatGPT and LinkedIn.")
+        self.assertEqual(fix("The file is linked in the document"), "The file is linked in the document")
+
+    def test_words_appear_while_speaking_and_the_pause_is_not_wasted(self):
+        import continuous, struct, time
+        loud, quiet = struct.pack("<512h", *([4000, -4000] * 256)), bytes(1024)
+        blocks = [quiet] * 12 + [loud] * 60 + [quiet] * 16
+        seen, events = [], []
+
+        class Fast:
+            def __init__(self, _model): pass
+            def transcribe(self, pcm, **_):
+                seen.append(bytes(pcm))
+                return "open brave", "en"
+
+        run = continuous.ContinuousVoice("mic", "online", lambda *event: events.append(event), lambda: True,
+                                         "local-whisper-base-en")
+
+        def listen(_device, _stop):
+            for block in blocks:
+                yield block
+                time.sleep(.002)
+            deadline = time.monotonic() + 1
+            while not run.clips.qsize() and time.monotonic() < deadline:
+                time.sleep(.01)
+        with patch.object(continuous, "listen", listen), patch.object(continuous, "check_device", return_value=1), \
+                patch.object(continuous.speech_models, "LocalTranscriber", Fast), \
+                patch.object(run, "consume", lambda: time.sleep(.4)):
+            run.source = 1
+            import threading
+            helper = threading.Thread(target=run.caption, daemon=True)
+            helper.start()
+            run.capture()
+            time.sleep(.3)
+            _, final = run.clips.get_nowait()
+            run.stop.set()
+            helper.join(1)
+        self.assertIn(("partial", "open brave"), events)
+        self.assertIn(final, seen)          # recognized during the pause; the result is reused
+
+
 class DeliberateTakeover(unittest.TestCase):
     """Real evdev records. Only a person acting on purpose pauses a task."""
     def setUp(self):

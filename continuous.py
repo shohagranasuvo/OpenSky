@@ -8,12 +8,15 @@ import threading
 import time
 from types import SimpleNamespace
 
-from online_voice import LIMIT, SpeechConnection, SpeechGate, transcribe
+import speech_models
+from online_voice import HINT, LIMIT, SpeechConnection, SpeechGate, transcribe
 from voice import check_device, command, listen
 
 MAX_WAIT = 90
 # 32 ms frames. Retain a short lead-in for initial consonants.
 END_FRAMES = 14
+EARLY_FRAMES = 5     # recognize already this far into a pause; the pause itself still decides
+LIVE_FRAMES = 25     # refresh the live caption about every 0.8 s of speech
 CORRECTION = re.compile(
     r"^(?:(?:hey )?(?:open ?)?sky[, ]+)?(?:actually|instead(?: do)?|i mean|"
     r"no[, ]+instead|change (?:the )?task to|switch task to|cancel that and|"
@@ -53,6 +56,7 @@ class ContinuousVoice:
         self.stop = threading.Event()
         self.finish = threading.Event()
         self.clips = queue.Queue(maxsize=5)
+        self.captions = queue.Queue(maxsize=1)
         self.source = None
         self.interrupt_at = 0
         # These fields are owned by the GTK thread.
@@ -125,6 +129,33 @@ class ContinuousVoice:
                 self.emit("processed", None)
                 del pcm
 
+    def caption(self):
+        """Words while the person still speaks. On-device models only: nothing extra is sent."""
+        transcriber = None
+        while not self.stop.is_set():
+            try:
+                stamp, pcm = self.captions.get(timeout=.2)
+            except queue.Empty:
+                continue
+            try:
+                transcriber = transcriber or speech_models.LocalTranscriber(speech_models.effective(self.selected_model))
+                text, _ = transcriber.transcribe(pcm, hint=HINT)
+            except Exception:
+                return           # the final transcription reports what is wrong
+            if text and not self.stop.is_set() and stamp >= max(self.discard_before, self.interrupt_at):
+                self.emit("partial", text)
+
+    def look(self, stamp, pcm):
+        """Queue the newest audio for the live caption, dropping an older unread one."""
+        try:
+            self.captions.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            self.captions.put_nowait((stamp, pcm))
+        except queue.Full:
+            pass
+
     def interrupt(self, stamp, redirect=False):
         # Bypass a blocked transcription. Only the UI can dispatch a new task.
         self.interrupt_at = stamp
@@ -141,6 +172,8 @@ class ContinuousVoice:
         frames = 0
         meter_at = check_at = 0
         overflow = False
+        early = None         # the clip as it was when the speaker paused, already being recognized
+        live = speech_models.is_local(speech_models.effective(self.selected_model))
         with closing(listen(self.device, self.stop.is_set)) as blocks:
             for block in blocks:
                 if self.stop.is_set():
@@ -176,6 +209,14 @@ class ContinuousVoice:
                     finish = self.finish.is_set()
                     if finish:
                         self.finish.clear()
+                    if gate.quiet == 0:
+                        early = None
+                    if live and not overflow:
+                        if gate.quiet == EARLY_FRAMES:
+                            early = bytes(pcm)
+                            self.look(started, early)
+                        elif gate.quiet == 0 and frames % LIVE_FRAMES == 0:
+                            self.look(started, bytes(pcm))
                     if gate.quiet < END_FRAMES and not finish:
                         continue
                     self.emit("hearing", False)
@@ -183,10 +224,11 @@ class ContinuousVoice:
                         self.emit("notice", "Long speech skipped. Keep each command under 18 seconds.")
                     else:
                         try:
-                            self.clips.put_nowait((started, bytes(pcm)))
+                            self.clips.put_nowait((started, early or bytes(pcm)))
                         except queue.Full:
                             self.emit("notice", "Speech queue full. Please repeat your last command.")
                     pcm.clear()
+                    early = None
                     gate.reset()
                     frames = 0
                     overflow = False
@@ -198,6 +240,8 @@ class ContinuousVoice:
             self.source = check_device(self.device)
             self.check()
             worker.start()
+            if speech_models.is_local(speech_models.effective(self.selected_model)):
+                threading.Thread(target=self.caption, name="opensky-caption", daemon=True).start()
             self.capture()
         except Exception as exc:
             message = str(exc) or "Microphone unavailable."

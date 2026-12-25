@@ -436,6 +436,22 @@ def main():
         pump(7)
         shot(session, "11-hidden")
         check("offline overlay hides after a few seconds", not has("Offline"))
+
+        # Opened by the user, then OpenSky closes while idle: the capsule must not stay behind.
+        owner = Gio.bus_own_name_on_connection(bus, "org.opensky.Voice", Gio.BusNameOwnerFlags.NONE, None, None)
+        hub = activity.Hub(bus, command)
+        pump(3)
+        for _ in range(2):                       # hide it, then ask for it back
+            session.screenshot()
+            session.chord(key_symbols("o", ["super", "alt"]))
+            pump(1)
+        shot(session, "12-brought-back")
+        check("the shortcut brings the capsule back", hub.subscribers and (has("Ready") or has("OpenSky")))
+        hub.close()
+        Gio.bus_unown_name(owner)
+        pump(1.5)
+        shot(session, "12-closed-idle")
+        check("the capsule leaves when OpenSky closes", not has("Offline") and not has("not running"))
         log = (out / "shell.log").read_text(errors="replace").splitlines()
         errors = [line for line in log if "opensky" in line.lower()
                   and any(w in line.lower() for w in ("error", "warn", "exception"))]

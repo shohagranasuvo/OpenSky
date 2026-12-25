@@ -109,6 +109,7 @@ class Session:
     remember = False
     saved = False
     parked = False
+    presses = 0          # buttons and keys pressed so far: tells a refused step from a finished one
     active_job = None
     last_pointer = None
 
@@ -400,6 +401,7 @@ class Session:
         button = {"left": 272, "right": 273, "middle": 274, "double": 272, "drag": 272}[action]
         for _ in range(2 if action == "double" else 1):
             self.notify("PointerButton", "iu", button, 1)
+            self.presses += 1
             try:
                 if action == "drag":
                     self.delay(.04)
@@ -431,6 +433,7 @@ class Session:
             for key in symbols:
                 self.notify("KeyboardKeysym", "iu", key, 1)
                 down.append(key)
+            self.presses += 1
             self.delay(hold)
         finally:
             for key in reversed(down):

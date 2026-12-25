@@ -77,10 +77,14 @@ def best_installed():
 
 
 def effective(selected):
-    """The voice model to use: the user's choice, else online audio when the account has it,
-    else the best downloaded on-device model."""
+    """The voice model to use: the user's choice. Automatic: the on-device English model when
+    the language is English (0.3 s a phrase against 3 s online, and audio stays here), else
+    online audio when the account has it, else the best downloaded model."""
     if selected:
         return selected
+    from model_info import selected_model
+    if selected_model("voice_language", "") == "en" and installed(BY_ID["local-whisper-base-en"]):
+        return "local-whisper-base-en"
     from model_info import AUDIO_MODEL
     return "" if AUDIO_MODEL else best_installed()
 
@@ -137,10 +141,17 @@ HALLUCINATION = re.compile(
     r"\[[^\]]*\]|\([^)]*\)|♪+|music|subtitles? by .*|please subscribe.*|ধন্যবাদ)\W*$", re.I)
 
 
+SPELLING = {"chatgpt": "ChatGPT", "chatgbt": "ChatGPT", "linkedin": "LinkedIn", "youtube": "YouTube",
+            "github": "GitHub", "whatsapp": "WhatsApp"}
+NAMES = re.compile(r"\b(?:chat[ .,-]{0,2}g[pb]t|linked[ -]?in(?= (?:profile|jobs|feed|page)\b|[.!?]?$)|you[ -]tube|"
+                   r"git[ -]hub|whats[ -]app)\b", re.I)
+
+
 class LocalTranscriber:
     """One loaded whisper.cpp model, shared across clips and threads."""
     _cache = {}
     _lock = threading.Lock()
+    _done = {}               # the last few results, so a clip recognized early is not run twice
 
     def __init__(self, model_id):
         self.model = BY_ID[model_id]
@@ -174,12 +185,29 @@ class LocalTranscriber:
             language = selected_model("voice_language", "")
         # A fixed language skips Whisper's detection pass, which doubles the time.
         lang = language or ("auto" if self.model.multilingual else "en")
+        key = (self.model.id, lang, bool(translate), hint, sha256(pcm).digest())
         with self._lock:
+            if key in self._done:
+                return self._done[key]
             segments = self._load().transcribe(
-                samples, language=lang, translate=bool(translate and self.model.multilingual),
+                samples, language=lang, audio_ctx=self.window(samples.size, lang), translate=bool(translate and self.model.multilingual),
                 single_segment=True, no_context=True, suppress_nst=True, initial_prompt=hint)
-        text = " ".join(" ".join(s.text for s in segments).split())
+        text = NAMES.sub(lambda m: SPELLING[re.sub(r"\W", "", m[0]).lower()],
+                         " ".join(" ".join(s.text for s in segments).split()))
         detected = "bn" if BANGLA.search(text) else ("en" if text.isascii() and text else "")
-        if not text or HALLUCINATION.match(text) or not text.isprintable():
-            return "", detected
-        return text[:500], detected
+        clear = text and not HALLUCINATION.match(text) and text.isprintable()
+        result = (text[:500] if clear else "", detected)
+        with self._lock:
+            while len(self._done) >= 4:
+                self._done.pop(next(iter(self._done)))
+            self._done[key] = result
+        return result
+
+    def window(self, samples, language):
+        """Encoder length in 20 ms steps. Whisper always encodes 30 s; a command is far shorter.
+        Measured: 512 steps keep English accuracy at a third of the time. Other languages and
+        larger models keep the full window (0)."""
+        least = {"local-whisper-base-en": 512, "local-whisper-base": 512, "local-whisper-small": 768}.get(self.model.id)
+        if not least or language != "en":
+            return 0
+        return min(1500, max(least, int(samples / 16000 * 50) + 64))

@@ -1038,6 +1038,10 @@ class OpenSkyOverlay extends St.BoxLayout {
         this._hint.text = text;
     }
 
+    get busy() {
+        return ['PROCESSING', 'EXECUTING'].includes(this._state.state);
+    }
+
     get expanded() {
         return this._expanded;
     }
@@ -1422,13 +1426,16 @@ export default class OpenSkyActivity extends Extension {
         this._sequence = 0;
         if (!this._overlay)
             return;
+        const working = this._overlay.busy;
         this._overlay.disconnected();
-        if (was) {
-            // Show "offline" briefly so a crash or exit is visible, then get out of the way.
+        if (was)
+            this._userShown = false;   // opening the capsule was for this run of OpenSky only
+        // Closed while idle: leave with the app. Gone in the middle of a task: say so first.
+        if (was && working) {
             this._recentlyLost = true;
             if (this._hideTimer)
                 GLib.source_remove(this._hideTimer);
-            this._hideTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 6, () => {
+            this._hideTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 4, () => {
                 this._hideTimer = 0;
                 this._recentlyLost = false;
                 this._updateVisible();

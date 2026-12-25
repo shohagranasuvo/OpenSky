@@ -19,6 +19,8 @@ class FakeDesktop:
         self.view = None
         self.paused = threading.Event()
         self.parked = False
+        self.capture = Mock()
+        self.capture.sample.side_effect = RuntimeError("no picture in this test")
 
     def pointer(self, *args):
         self.calls.append(("pointer", *args))
@@ -153,6 +155,88 @@ class Conversation(unittest.TestCase):
         reply = json.loads(job.ws.send.call_args[0][0])
         self.assertTrue(reply["data"]["approved"])
         job.emit.assert_any_call("confirm", {"id": "k2", "summary": "Press Send", "countdown": 10.0, "at": None})
+
+    def test_answering_with_the_mouse_is_not_a_takeover(self):
+        """Moving the real mouse to Approve paused the task it approved."""
+        job, order = self.job(), []
+        session = job.desktop = Mock()
+        session.paused.is_set.return_value = False
+        session.guard.disarm.side_effect = lambda: order.append("stop watching")
+        session.arm.side_effect = lambda: order.append("watch again")
+        job.emit.side_effect = lambda kind, value: order.append(kind)
+        threading.Timer(.2, lambda: (order.append("answer"), job.answer("k9", True))).start()
+        job.confirm({"confirm_id": "k9", "summary": "press return", "countdown_s": 30})
+        self.assertEqual(order, ["stop watching", "confirm", "answer", "watch again"])
+
+    def test_a_small_miss_does_not_end_the_task(self):
+        """The brain ends a Drive task on every error except this one word."""
+        job, executor = self.job(), Mock(size=(100, 100))
+        errors = []
+        for number, problem in enumerate((LineError("No installed app named Brve."),) * 3 + (None,)
+                                         + (LineError("No installed app named Brve."), RuntimeError("portal gone"))):
+            executor.run.side_effect = problem
+            job.run_commands({"cmds": [{"cmd_id": str(number), "line": "open Brve"}]}, executor,
+                             time.monotonic(), PermissionError)
+            errors.append(json.loads(job.ws.send.call_args[0][0])["data"]["results"][0].get("error"))
+        self.assertEqual(errors, ["stale_target", "stale_target", "No installed app named Brve.", None,
+                                  "stale_target", "portal gone"])
+
+    def test_a_click_that_closed_its_window_counts_as_done(self):
+        from portal import Paused
+        for sent, ok in ((1, True), (0, False)):
+            job, executor = self.job(), Mock(size=(100, 100))
+            executor.desktop.presses = 0
+            executor.desktop.capture.sample.side_effect = RuntimeError
+
+            def run(_cmd):
+                executor.desktop.presses += sent
+                job.pause.set()
+                raise Paused("OpenSky has focus. Switch back to the target app first.")
+            executor.run = run
+            self.assertFalse(job.run_commands({"cmds": [{"cmd_id": "1", "line": "click 5 5"}]}, executor,
+                                              time.monotonic(), Paused))
+            results = json.loads(job.ws.send.call_args[0][0])["data"]["results"]
+            self.assertEqual((results[0]["ok"], job.pause.is_set()), (ok, False))
+
+    def risky(self, label, task="Tidy up", answer=None, line="click 50 50", asked=()):
+        job = self.job()
+        job.task, job.asked = task, set(asked)
+        job.ask = Mock(return_value=answer)
+        executor = Mock(size=(100, 100))
+        executor.desktop.capture.sample.return_value = (None, (200, 200))
+        with patch("vision.labels_at", return_value=[label] if label else []):
+            job.run_commands({"cmds": [{"cmd_id": "1", "line": line}, {"cmd_id": "2", "line": "wait 1"}]},
+                             executor, time.monotonic(), RuntimeError)
+        results = json.loads(job.ws.send.call_args[0][0])["data"]["results"]
+        return job.ask.called, [row["ok"] for row in results], executor.run.call_count
+
+    def test_risky_buttons_ask_first(self):
+        """The planner's gate sees only coordinates on Linux and discarded a draft unasked."""
+        self.assertEqual(self.risky("Discard", answer=False), (True, [False, False], 0))
+        self.assertEqual(self.risky("Discard All", answer=True), (True, [True, True], 2))
+        self.assertEqual(self.risky("Pay now", answer=False)[0], True)
+        for label in ("", "Cancel", "Keep editing", "Order of the Phoenix part two trailer"):
+            self.assertEqual(self.risky(label), (False, [True, True], 2), label)
+        self.assertFalse(self.risky("Send", task="Send Maya a message saying hi")[0])   # asked for in words
+        self.assertFalse(self.risky("Discard", asked=("1",))[0])                         # approved already
+        self.assertFalse(self.risky("Discard", line="move 50 50")[0])
+
+    def test_reads_the_button_under_the_pointer(self):
+        from PIL import Image, ImageDraw, ImageFont
+        from vision import labels_at
+        image = Image.new("RGB", (1920, 1080), "white")
+        draw = ImageDraw.Draw(image)
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 18)
+        for x, words, fill, ink in ((700, "Cancel", "#dddddd", "black"), (840, "Discard All", "#c01c28", "white"),
+                                    (1010, "Save", "#3584e4", "white")):
+            draw.rectangle((x, 500, x + 140, 540), fill=fill)
+            draw.text((x + 70, 520), words, font=font, fill=ink, anchor="mm")
+        read = lambda x, y: labels_at(image, x, y, threading.Event())
+        self.assertIn("Discard All", read(910, 520))
+        self.assertIn("Save", read(1080, 520))
+        self.assertIn("Cancel", read(770, 520))
+        self.assertFalse([label for label in read(770, 520) + read(1080, 520) if label.startswith("Discard")])
+        self.assertEqual(read(200, 200), [])
 
     def test_countdown_running_out_means_no(self):
         job = self.job()

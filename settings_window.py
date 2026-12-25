@@ -108,6 +108,19 @@ def overlay_settings():
     return None
 
 
+def dismiss_overlay():
+    """OpenSky is closing: take the capsule off the screen. Overlays up to version 1 stay up once
+    the user opened them; hiding and re-allowing makes those forget it, without a new login."""
+    settings = overlay_settings()
+    if settings is None or not settings.get_boolean("visible"):
+        return
+    settings.set_boolean("visible", False)
+    Gio.Settings.sync()
+    time.sleep(.25)                     # two separate changes, or the shell sees none
+    settings.set_boolean("visible", True)
+    Gio.Settings.sync()
+
+
 def app_notes():
     """Freefall's own per-app notes store, in the planner's data folder. None without the engine."""
     if fastdrive.freefall_parser(fastdrive.BRAIN.engine) is None:

@@ -248,7 +248,8 @@ class SpeechConnection:
 
 
 HINT = ("OpenSky voice commands: open, scroll down, scroll up, cancel, stop listening, actually, "
-        "clear memory, confirm, new tab, zoom in, YouTube, Brave, Facebook.")
+        "clear memory, confirm, new tab, zoom in, YouTube, Brave, Facebook, ChatGPT, Instagram, "
+        "LinkedIn, GitHub, Gmail, WhatsApp, Google.")
 # A clear English instruction needs no online filter. Desktop safety checks still apply.
 DIRECT = re.compile(
     r"^\s*(?:(?:hey |ok )?sky[, ]+)?(?:please |can you |could you )?"

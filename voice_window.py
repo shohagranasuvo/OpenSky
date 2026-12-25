@@ -33,7 +33,7 @@ from continuous import ContinuousVoice, control, MAX_WAIT, CORRECTION
 from conversation import Conversation, wants_resume
 from linux_engine import LinuxJob, MODES, ENGINE, PROVIDERS, validate
 from voice_control import VoiceJob
-from voice import VoiceSession, direct_request, microphones, pulse, replacement, scroll_command, navigation_command
+from voice import VoiceSession, direct_request, direct_requests, microphones, pulse, replacement, scroll_command, navigation_command
 
 
 def label(text, css=None):
@@ -114,7 +114,8 @@ def ellipsized(picker):
             row.append(words)
             if in_list:
                 mark = Gtk.Image.new_from_icon_name("object-select-symbolic")
-                item.bind_property("selected", mark, "opacity", GObject.BindingFlags.SYNC_CREATE)
+                item.bind_property("selected", mark, "opacity", GObject.BindingFlags.SYNC_CREATE,
+                                   lambda _binding, on: 1.0 if on else 0.0)
                 row.append(mark)
             item.set_child(row)
 
@@ -1329,7 +1330,7 @@ class Panel:
         external = mode != "drive" and not fast_guide
         quick = navigation_command(text) if not external and not history else None
         if not external and not history:
-            target = direct_request(text)
+            target = direct_requests(text)
             if target:
                 self.launch_direct(target, text)
                 return
@@ -1782,7 +1783,7 @@ class Panel:
             self.entry.set_text(text)
             return
         status = topbar.LOCAL.get("Open " + target.name, "Opening app")
-        result = status + (" in " + target.browser.title() if target.browser else "")
+        result = target.words() + (" in " + target.browser.title() if target.browser else "")
         self.memory.remember(("drive",), text, result + " requested. Verify current screen.")
         self.idle(result + "…")
         if self.entry.get_text().strip() == text:
@@ -1983,6 +1984,12 @@ class Panel:
             run.clips_sent += 1
             self.indicate(self.bar.last if self.bar else "Listening…")
             return False
+        if event == "partial":
+            if run.hearing or not run.transcript:
+                self.overlay.partial(value)
+                if not busy:
+                    self.message.set_text("“" + value + "”")
+            return False
         if event == "transcript":
             stamp, original, translated = value
             if stamp >= max(run.discard_before, run.interrupt_at) and time.monotonic() - stamp <= MAX_WAIT:
@@ -2117,7 +2124,7 @@ class Panel:
                         self.live_view(run, "Please name the action to repeat.")
                         continue
                     text = run.last_action
-                target = direct_request(text, run.browser)
+                target = direct_requests(text, run.browser)
                 if target:
                     target.execute()
                     if self.memory.enabled:
@@ -2125,7 +2132,7 @@ class Panel:
                             run.browser = target.browser or target.name
                         run.last_action = text
                     status = topbar.LOCAL.get("Open " + target.name, "Opening app")
-                    result = status + (" in " + target.browser.title() if target.browser else "")
+                    result = target.words() + (" in " + target.browser.title() if target.browser else "")
                     self.memory.remember(("drive",), text, result + " requested. Verify current screen.")
                     self.recent.append((text, "drive · launch requested", result, 0))
                     self.recent = self.recent[-12:]
@@ -2599,6 +2606,8 @@ class Panel:
                 self.stop_job()
                 return True, ""
             hub.resolve(action, "Approved once." if action == "approve" else "Skipped.")
+            if self.window.is_active():
+                self.window.minimize()      # answered here: give the app its focus back
             worker.answer(worker.pending_confirm["id"], action == "approve")
             self.title.set_text("Now")
         elif kind == "switch":
@@ -2809,6 +2818,12 @@ def main():
             def shutdown(*_):
                 panel.bar.close()
                 panel.overlay.close()
+                with suppress(Exception):
+                    # Give the name up now, so the capsule sees OpenSky gone before anything slower.
+                    application.get_dbus_connection().call_sync(
+                        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReleaseName",
+                        GLib.Variant("(s)", ("org.opensky.Voice",)), None, Gio.DBusCallFlags.NONE, 500, None)
+                    settings_window.dismiss_overlay()
                 fastdrive.BRAIN.close()
                 if panel.overlay_window and panel.overlay_window.poll() is None:
                     panel.overlay_window.terminate()

@@ -698,6 +698,10 @@ class Frames:
 
 # ---------------------------------------------------------------- the job
 
+# The one refusal the brain does not end a Drive task for: it waits for a new frame and plans
+# again. Anything else, even an app name it got slightly wrong, stops the whole task.
+LOOK_AGAIN = "stale_target"
+ANSWER_SECONDS = 25.0     # for OpenSky's own question; the brain waits 30 s for a step's result
 DRAW_VERBS = {"box", "highlight", "circle", "ellipse", "line", "arrow", "stroke", "step", "label", "card",
               "text", "pen", "marker", "erase", "answer", "clear", "point_at"}
 SCALED = ("x", "y", "w", "h", "r", "x1", "y1", "x2", "y2")
@@ -792,6 +796,7 @@ class FastJob(Job):
         self.mode = mode if mode in ("drive", "guide") else "drive"
         self.answers, self.approvals = {}, {}
         self.pending_confirm = None
+        self.asked = set()            # commands the user already approved through the planner's gate
         self.ws = None
         self.send_lock = threading.Lock()
         self.t0 = time.monotonic()
@@ -802,6 +807,7 @@ class FastJob(Job):
         self.last_cmd = None          # cmd_id of the last line run, for ax_focus.after_cmd
         self.pause_reason = ""
         self.focus_misses = 0
+        self.misses = 0               # lines in a row that could not be carried out
         self.targets = {}             # cmd_id -> screen point, so a question can be shown at its step
         self.lines = []               # (line, outcome) for diagnostics and history; no screen data
         self.clocks = {}              # cmd_id -> Freefall's six clocks (ms)
@@ -1133,9 +1139,26 @@ class FastJob(Job):
                 self.time_line(asked)
                 results.append({"cmd_id": cmd["cmd_id"], "ok": True, "at": self.now()})
                 continue
+            label = self.risky_click(executor, cmd)
+            if label and not self.ask("opensky-" + secrets.token_hex(8), f"click “{label}”", ANSWER_SECONDS,
+                                      at=self.targets.get(cmd.get("cmd_id"))):
+                self.lines[-1][1] = "not approved"
+                for rest in data.get("cmds", [])[len(results):]:
+                    results.append({"cmd_id": rest["cmd_id"], "ok": False, "at": self.now(),
+                                    "error": f"The user did not approve clicking {label}. Do not try it another way."})
+                break
             self.emit("action", ("started", "freefall_" + verb, {}))
+            pressed = getattr(executor.desktop, "presses", 0)
             try:
-                executor.run(cmd)
+                try:
+                    executor.run(cmd)
+                except Paused as exc:
+                    # A click that closes its window hands focus to OpenSky before the click
+                    # returns. It was carried out: calling it refused failed finished tasks.
+                    if not ("OpenSky has focus" in str(exc) and verb in ("click", "press")
+                            and getattr(executor.desktop, "presses", 0) > pressed and not self.cancel.is_set()):
+                        raise
+                    self.pause.clear()
             except Paused as exc:
                 if "OpenSky has focus" in str(exc) and self.focus_misses < 2 and not self.cancel.is_set():
                     # The target window went away (closed, or a draft closed without asking) and
@@ -1145,7 +1168,7 @@ class FastJob(Job):
                     self.pause.clear()
                     self.lines[-1][1] = "refused: OpenSky window in front"
                     results.append({"cmd_id": cmd["cmd_id"], "ok": False, "at": self.now(),
-                                    "error": "OpenSky's own window is in front; the target window may have closed"})
+                                    "error": LOOK_AGAIN})
                     for rest in data.get("cmds", [])[len(results):]:
                         results.append({"cmd_id": rest["cmd_id"], "ok": False, "at": self.now(),
                                         "error": "skipped: the screen changed"})
@@ -1157,13 +1180,16 @@ class FastJob(Job):
                 self.pause.set()
                 return True
             except Exception as exc:
+                # Nothing was sent for a line that could not be read or an app that is not there.
+                self.misses += 1
+                again = isinstance(exc, LineError) and self.misses <= 2 and "off_target_app" not in str(exc)
                 results.append({"cmd_id": cmd["cmd_id"], "ok": False, "at": self.now(),
-                                "error": str(exc)[:200] or "failed"})
+                                "error": LOOK_AGAIN if again else str(exc)[:200] or "failed"})
                 self.lines[-1][1] = "failed: " + str(exc)[:80]
                 self.time_line(asked)
                 self.emit("action", ("failed", "freefall_" + verb, {}))
             else:
-                self.focus_misses = 0
+                self.focus_misses = self.misses = 0
                 self.lines[-1][1] = "ok"
                 self.time_line(asked)
                 self.last_cmd = cmd["cmd_id"]
@@ -1183,14 +1209,27 @@ class FastJob(Job):
         confirm_id = data.get("confirm_id")
         if not isinstance(confirm_id, str):
             return
-        event = self.answers[confirm_id] = threading.Event()
-        self.prompts += 1
         try:
             countdown = max(10.0, min(300.0, float(data.get("countdown_s") or 60)))
         except (TypeError, ValueError):
             countdown = 60.0
-        self.pending_confirm = {"id": confirm_id, "summary": str(data.get("summary", ""))[:200],
-                                "countdown": countdown, "at": self.targets.get(data.get("cmd_id"))}
+        approved = self.ask(confirm_id, str(data.get("summary", ""))[:200], countdown,
+                            self.targets.get(data.get("cmd_id")))
+        if approved and data.get("cmd_id"):
+            self.asked.add(data["cmd_id"])
+        self.send("confirm.reply", confirm_id=confirm_id, approved=approved)
+
+    def ask(self, confirm_id, summary, countdown=60.0, at=None):
+        """Show one approval and wait. Only a click on Approve returns True."""
+        event = self.answers[confirm_id] = threading.Event()
+        self.prompts += 1
+        self.pending_confirm = {"id": confirm_id, "summary": summary, "countdown": countdown, "at": at}
+        # Answering means using the mouse or keyboard. That is not a takeover: stop watching
+        # until there is an answer, or every approved step would pause its own task.
+        session = self.desktop
+        watching = bool(session is not None and session.guard and not session.paused.is_set())
+        if watching:
+            session.guard.disarm()
         self.emit("confirm", self.pending_confirm)
         limit = time.monotonic() + countdown  # the countdown the user sees; running out means no
         while not event.wait(.1):
@@ -1200,6 +1239,28 @@ class FastJob(Job):
         approved = self.approvals.pop(confirm_id, False) is True and not self.cancel.is_set()
         self.answers.pop(confirm_id, None)
         self.pending_confirm = None
-        self.send("confirm.reply", confirm_id=confirm_id, approved=approved)
+        if watching and not self.cancel.is_set() and not self.pause.is_set():
+            session.arm()
         if not answered and not self.cancel.is_set() and not self.pause.is_set():
             self.emit("confirm_expired", confirm_id)
+        return approved
+
+    def risky_click(self, executor, cmd):
+        """The label under a click that would send, delete, discard, pay…, or "". The planner's
+        own gate only sees coordinates on Linux, so OpenSky reads the button itself."""
+        from access import RISK, requested_action
+        from vision import labels_at
+        try:
+            verb, *args = tokens(cmd.get("line", ""))
+            if verb.lower() not in ("click", "double") or cmd.get("mode", "drive") != "drive" \
+                    or cmd.get("cmd_id") in self.asked or {"right", "middle"} & set(args[2:]):
+                return ""
+            sample, native = executor.desktop.capture.sample()
+            image = executor.desktop.capture.frame(sample, native)
+            x = float(args[0]) * native[0] / executor.size[0]
+            y = float(args[1]) * native[1] / executor.size[1]
+            labels = labels_at(image, x, y, self.cancel)
+        except (LineError, ValueError, IndexError, TypeError, OSError, RuntimeError):
+            return ""       # nothing readable: the planner's own gate still applies
+        return next((label[:40] for label in labels if len(label.split()) <= 4 and RISK.match(label)
+                     and label.casefold() != requested_action(self.task)), "")

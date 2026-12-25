@@ -86,6 +86,10 @@ def main():
             session.pointer(*point, "left")
         return point
 
+    def approve(session):
+        """The panel's Approve, or Now on the pill beside the button a question is about."""
+        return click("Approve", session) or click("Allow this step now", session)
+
     def expand(session):
         if not find("Stop now"):
             click("OpenSky activity", session)
@@ -138,7 +142,7 @@ def main():
                 prompts += 1
                 time.sleep(1)
                 start = mark()
-                click("Approve", eye)
+                approve(eye)
             print(f"  note: {prompts} safety prompt(s) approved during the first task")
             if not (done and done["type"] == "task.completed"):
                 for event in state["events"][since:][-14:]:
@@ -165,10 +169,10 @@ def main():
             if approval:
                 time.sleep(1)
                 shot(eye, "2-approval")
-                check("approval buttons visible", find("Approve") and find("Reject") and find("Cancel"))
+                check("approval buttons visible", (find("Approve") and find("Reject")) or (find("Allow this step now") and find("Skip this step")))
                 check("never approved automatically", wait_event({"approval.resolved"}, since, 3) is None)
                 after = mark()
-                click("Approve", eye)
+                approve(eye)
                 resolved = wait_event({"approval.resolved"}, since, 10)
                 check("Approve click resolves the request", resolved and resolved.get("outcome") == "approve")
                 more = 0
@@ -178,13 +182,16 @@ def main():
                         break
                     more += 1
                     time.sleep(1)
+                    shot(eye, f"2-approval-{more + 1}")
                     after = mark()
-                    click("Approve", eye)
+                    approve(eye)
                 print(f"  note: {more} more prompt(s) approved after the first")
                 time.sleep(1)
                 shot(eye, "2-after")
                 check("approved action ran exactly once (editor closed)", editor.poll() is not None)
                 print(f"  note: task then ended as {done and done['type']}: {done and done['message']}")
+                if not done or done["type"] != "task.completed":
+                    print("    recorded:", [t["steps"] for t in fastdrive.history()["tasks"][:1]])
                 if not done:
                     job = on_main(lambda: panel.job or panel.paused_job)
                     worker = getattr(job, "worker", job)
@@ -260,10 +267,8 @@ def main():
     try:
         app.run(None)
         app = None  # OpenSky is gone; its D-Bus name is released with the connection
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline and not has("Offline"):
-            time.sleep(.3)
-        check("overlay reports OpenSky offline after it closes", has("Offline"))
+        time.sleep(2)
+        check("the capsule leaves with OpenSky", not any(has(w) for w in ("Offline", "Ready for your next", "Done")))
     finally:
         shell.close()
     passed = sum(ok for _, ok in results)

@@ -100,7 +100,7 @@ On Ubuntu GNOME, look for the blue OpenSky icon on the right of the top bar. It 
 
 Drive checks the shared screen and sends each requested desktop operation through the local input controls. It watches for screen changes and physical takeover. Online interruptions take effect after transcription. Only a complete phrase can start one.
 
-Drive can send messages and submit or publish content without another confirmation. Start with a direct command such as **Send Maya a message saying I am outside**. Use **Draft** to leave it unsent. Hands-free mode cannot verify who is speaking, so nearby voices may trigger sends. Local checks can still pause indirect requests. Purchases, transfers and destructive actions require manual completion. Text recognition can miss buttons or misread labels. Review important actions yourself.
+Drive can send messages and submit or publish content without another confirmation when your request says so in words. A click on a button that reads Delete, Discard, Pay, Buy, Send or similar asks first otherwise. OpenSky reads the button on this computer, so it can miss an icon without text: stay near the screen for anything you cannot undo. Start with a direct command such as **Send Maya a message saying I am outside**. Use **Draft** to leave it unsent. Hands-free mode cannot verify who is speaking, so nearby voices may trigger sends. Local checks can still pause indirect requests. Purchases, transfers and destructive actions require manual completion. Text recognition can miss buttons or misread labels. Review important actions yourself.
 
 ## Which mode should I choose?
 

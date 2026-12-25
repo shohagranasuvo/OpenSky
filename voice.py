@@ -43,6 +43,34 @@ SITES = {
     "google": "https://www.google.com/",
     "browser": "https://www.google.com/",
 }
+# Also opened at once, without a planner. Kept out of SITES, whose names are the offline
+# recognizer's fixed vocabulary.
+WEB = {**SITES,
+    "instagram": "https://www.instagram.com/",
+    "linkedin": "https://www.linkedin.com/feed/",
+    "linkedin profile": "https://www.linkedin.com/in/me/",
+    "linkedin jobs": "https://www.linkedin.com/jobs/",
+    "chatgpt": "https://chatgpt.com/",
+    "claude": "https://claude.ai/new",
+    "gemini": "https://gemini.google.com/app",
+    "gmail": "https://mail.google.com/",
+    "google drive": "https://drive.google.com/",
+    "google docs": "https://docs.google.com/document/",
+    "google maps": "https://www.google.com/maps",
+    "google calendar": "https://calendar.google.com/",
+    "whatsapp": "https://web.whatsapp.com/",
+    "messenger": "https://www.messenger.com/",
+    "twitter": "https://x.com/home",
+    "reddit": "https://www.reddit.com/",
+    "netflix": "https://www.netflix.com/",
+    "wikipedia": "https://www.wikipedia.org/",
+}
+SITE_NAMES = {"y t": "youtube", "yt": "youtube", "you tube": "youtube", "face book": "facebook",
+              "fb": "facebook", "f b": "facebook", "git hub": "github", "can va": "canva",
+              "can v a": "canva", "insta": "instagram", "insta gram": "instagram",
+              "linked in": "linkedin", "linked in profile": "linkedin profile",
+              "linked in jobs": "linkedin jobs", "chat gpt": "chatgpt", "chat g p t": "chatgpt",
+              "g mail": "gmail", "email": "gmail", "whats app": "whatsapp", "maps": "google maps"}
 SEARCH = {"search": "https://www.google.com/search?q=",
           "search youtube": "https://www.youtube.com/results?search_query="}
 # Avoid bare printable keys, Return, close-window shortcuts and any shell or dictation tool.
@@ -139,16 +167,51 @@ def navigation_command(heard):
 class Launch:
     name: str
     browser: str = ""
+    query: str = ""      # words to search for on `name`, only ever as an encoded parameter
+    then: tuple = ()     # further launches from the same request, in order
 
     def execute(self):
         # Only dictionary values reach an installed app. Never forward transcribed URLs.
-        if self.name in SITES:
-            if self.browser:
-                open_app(self.browser, SITES[self.name])
-            else:
-                open_url(SITES[self.name])
-        else:
+        url = (SEARCH["search youtube" if self.name == "youtube" else "search"] + quote_plus(self.query)
+               if self.query else WEB.get(self.name))
+        if not url:
             open_app(self.name)
+        elif self.browser:
+            open_app(self.browser, url)
+        else:
+            open_url(url)
+        for step in self.then:
+            step.execute()
+
+    def words(self):
+        """What it does, for the status line."""
+        steps = (self, *self.then)
+        shown = [("Searching " if step.query else "Opening ") + PROPER.get(step.name, step.name.title())
+                 for step in steps]
+        return ", then ".join([shown[0], *(row[0].lower() + row[1:] for row in shown[1:])])
+
+
+PROPER = {"youtube": "YouTube", "github": "GitHub", "linkedin": "LinkedIn", "chatgpt": "ChatGPT",
+          "linkedin profile": "your LinkedIn profile", "linkedin jobs": "LinkedIn jobs",
+          "whatsapp": "WhatsApp", "chess": "Chess.com", "only office": "ONLYOFFICE", "browser": "browser"}
+
+
+def direct_requests(text, recent_browser=""):
+    """"Open Brave and go to Instagram, then go to LinkedIn": one Launch when every part is one,
+    None as soon as any part needs the planner."""
+    steps = []
+    for part in re.split(r"[,.;]?\s+(?:and\s+)?then\s+", text.strip(), flags=re.I):
+        step = direct_request(part, recent_browser)
+        if not step:
+            return None
+        recent_browser = step.browser or (step.name if step.name in ("brave", "firefox") else recent_browser)
+        steps.append(step)
+    if len(steps) > 1 and len(steps) <= 5:
+        # "Open Brave, then go to Instagram": opening the page already opens the browser.
+        if steps[0].name in ("brave", "firefox") and steps[1].browser == steps[0].name:
+            steps.pop(0)
+        return Launch(steps[0].name, steps[0].browser, steps[0].query, tuple(steps[1:]))
+    return steps[0] if len(steps) == 1 else None
 
 
 def direct_request(heard, recent_browser=""):
@@ -167,15 +230,22 @@ def direct_request(heard, recent_browser=""):
         browser, text = first.groups()
     elif last:
         text, browser = last.groups()
+    search = (re.fullmatch(r"(?:search|look up) (?:for )?(.+?) (?:on|in|using|with) (google|youtube|you tube)", text)
+              or re.fullmatch(r"(?:search|open|go to) (google|youtube|you tube) (?:and search |for )(?:for )?(.+)", text))
+    if search:
+        a, b = search.groups()
+        site, query = (b, a) if b in ("google", "youtube", "you tube") else (a, b)
+        # "search X and open the first result" is more than a search.
+        if len(query) <= 120 and not re.search(r"\b(?:and|then) (?:open|click|play|go|tell|find|read|send|copy|save|show)\b", query):
+            return Launch(site.replace(" ", ""), browser or recent_browser, query)
+        return None
     match = re.fullmatch(r"(open|start|launch|play|go to|visit|switch to) (?:the |my )?(.+)", text)
     if not match:
         return None
     verb, target = match.groups()
     site = re.sub(r" (?:dot )?com$", "", target)
-    site = {"y t": "youtube", "yt": "youtube", "you tube": "youtube", "face book": "facebook",
-            "fb": "facebook", "f b": "facebook", "git hub": "github", "can va": "canva",
-            "can v a": "canva"}.get(site, site)
-    if site in SITES and (site != "browser" or (not browser and target == site)):
+    site = SITE_NAMES.get(site, site)
+    if site in WEB and (site != "browser" or (not browser and target == site)):
         return Launch(site, browser or (recent_browser if site != "browser" else ""))
     app = ALIASES.get("open " + target, "open " + target)[5:]
     if not browser and verb in ("open", "start", "launch") and app in APPS:

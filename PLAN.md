@@ -201,3 +201,19 @@ nested desktop and checked by screenshot.
   one before. Now one at a time, never while signed in, with the state shown in the window.
 - "Continue" resumes the last paused or failed task.
 - Benchmarks give the planner its own home, so they no longer block a running OpenSky.
+
+## Real-time voice, instant requests and approvals (26 Dec 2026)
+
+- Hands-free refused to start: a constant for input events overwrote the stop shortcut's
+  `KEY`. `bench/voice_e2e.py` now runs hands-free in the real window with spoken audio.
+- Automatic voice uses Whisper Base English on this computer when the language is English:
+  about 0.35 s a phrase (online: 2.8–4.6 s), recognized during the pause, with live captions.
+  Bangla and automatic language still use online speech.
+- Instagram, LinkedIn, ChatGPT, Gmail, WhatsApp and others, Google/YouTube searches, and
+  chains of them ("open Brave and go to Instagram, then LinkedIn") open without the planner.
+- Approving a step with the real mouse no longer counts as a takeover.
+- Clicks on Delete, Discard, Pay, Send… ask first (`FastJob.risky_click`, on-device OCR).
+- A harmless miss (wrong app name, OpenSky in front) makes the planner look again instead of
+  ending the task.
+- The capsule leaves with OpenSky.
+- Planner time is still 2.5–4 s to the first action and about 3 s a round on the ChatGPT plan.
