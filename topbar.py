@@ -1,6 +1,7 @@
 """One Ubuntu AppIndicator. Keep GTK 3 in its own process, separate from GTK 4."""
 from pathlib import Path
 import json
+import os
 import re
 import subprocess
 import sys
@@ -164,12 +165,29 @@ class TopBar:
                 pass
 
 
+def report(event, quit):
+    """Report to OpenSky. If OpenSky has gone, quit quietly instead of raising."""
+    try:
+        print(event, flush=True)
+        return True
+    except (BrokenPipeError, ValueError):
+        try:
+            # Stop Python's own exit-time flush from raising again.
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except OSError:
+            pass
+        quit()
+        return False
+
+
 def run():
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("AyatanaAppIndicator3", "0.1")
     from gi.repository import Gtk, AyatanaAppIndicator3 as A
     icon = str(Path(__file__).with_name("opensky.svg"))
+
+    send = lambda event: report(event, lambda: GLib.idle_add(Gtk.main_quit))
     item = A.Indicator.new("opensky", icon, A.IndicatorCategory.APPLICATION_STATUS)
     item.set_title("OpenSky")
     menu = Gtk.Menu()
@@ -182,12 +200,12 @@ def run():
     for name, event in (("Show OpenSky", "show"), ("Cancel current voice task", "cancel"),
                         ("Stop task, mic and sharing", "stop")):
         row = Gtk.MenuItem(label=name)
-        row.connect("activate", lambda _, code=event: print(code, flush=True))
+        row.connect("activate", lambda _, code=event: send(code))
         menu.append(row)
     menu.show_all()
     item.set_menu(menu)
     item.set_status(A.IndicatorStatus.ACTIVE)
-    item.connect("connection-changed", lambda _, connected: print("ready" if connected else "offline", flush=True))
+    item.connect("connection-changed", lambda _, connected: send("ready" if connected else "offline"))
 
     def render(title, detail, speech, planner):
         speech_info.set_label(speech)

@@ -222,5 +222,21 @@ class FirstView(unittest.TestCase):
             session.close()
 
 
+
+class TopBarPipe(unittest.TestCase):
+    def test_closed_pipe_quits_quietly(self):
+        import os, subprocess, sys
+        read, write = os.pipe()
+        os.close(read)
+        code = ("import sys; sys.path.insert(0, %r); import topbar; q = []; "
+                "ok = topbar.report('offline', lambda: q.append(1)); "
+                "sys.stderr.write('%%s %%s' %% (ok, q))") % str(Path(__file__).resolve().parent)
+        result = subprocess.run([sys.executable, "-I", "-c", code], stdout=write,
+                                stderr=subprocess.PIPE, text=True, timeout=30)
+        os.close(write)
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("False [1]", result.stderr)
+
 if __name__ == "__main__":
     unittest.main()
