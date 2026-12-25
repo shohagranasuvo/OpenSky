@@ -64,7 +64,7 @@ On Ubuntu GNOME, look for the blue OpenSky icon on the right of the top bar. It 
 
 Drive checks the shared screen and sends each requested desktop operation through the local input controls. It watches for screen changes and physical takeover. Partial speech can interrupt a task. Only a complete phrase can start one.
 
-OpenSky asks Codex to leave sensitive final steps to you. Extra local checks pause Drive on some risky keystrokes and clicks on recognized buttons such as **Send** or **Buy**. Text recognition can miss buttons or misread labels. Review important actions yourself.
+Drive can send messages and submit or publish content without another confirmation. Start with a direct command such as **Send Maya a message saying I am outside**. Use **Draft** to leave it unsent. Hands-free mode cannot verify who is speaking, so nearby voices may trigger sends. Local checks can still pause indirect requests. Purchases, transfers and destructive actions require manual completion. Text recognition can miss buttons or misread labels. Review important actions yourself.
 
 ## Which mode should I choose?
 

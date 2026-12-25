@@ -36,6 +36,22 @@ def forward(path, name, args, kwargs):
 RISK = re.compile(r"\b(?:send|submit|post|publish|pay|buy|purchase|order|transfer|delete|erase|discard|remove|empty trash)\b", re.I)
 
 
+def requested_action(task):
+    """Allow only a direct imperative, never a verb inside quoted or draft content."""
+    if re.search(r"\b(?:not|never|don't|don’t|without|except|unless|wait|preview|draft only)\b", task, re.I):
+        return None
+    if re.search(r"[$€£৳]|\b(?:money|payment|transfer|cash|dollars?|taka|usd|bdt|pay|purchase|buy|delete|erase)\b", task, re.I):
+        return None
+    match = re.match(
+        r"^\s*(?:(?:can|could|would) you )?(?:please[, ]+)?"
+        r"(?:click (?:the )?)?(send|message|text|email|reply|submit|post|publish)\b",
+        task, re.I)
+    if not match:
+        return None
+    verb = match[1].lower()
+    return "send" if verb in ("message", "text", "email", "reply") else verb
+
+
 def review_required(session, task, name, args, kwargs):
     """Extra checks for common commit actions. OCR alone cannot prove an action is safe."""
     if name == "desktop_key":
@@ -44,6 +60,8 @@ def review_required(session, task, name, args, kwargs):
         if key in ("delete", "del"):
             return bool(modifiers or RISK.search(task))
         if key in ("return", "enter", "kp_enter"):
+            if requested_action(task) and (not modifiers or list(modifiers) == ["ctrl"]):
+                return False
             return bool(modifiers or RISK.search(task))
     if name == "desktop_pointer" and session.view and session.observer:
         action = args[2] if len(args) > 2 else kwargs.get("action")
@@ -57,6 +75,8 @@ def review_required(session, task, name, args, kwargs):
             if (left * width / 10000 - 10 <= x <= right * width / 10000 + 10
                     and top * height / 10000 - 8 <= y <= bottom * height / 10000 + 8
                     and RISK.match(line.text.strip())):
+                if action != "double" and line.text.strip().casefold() == requested_action(task):
+                    continue
                 return True
     return False
 

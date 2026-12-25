@@ -87,6 +87,22 @@ class Access(unittest.TestCase):
             self.assertTrue(self.job.pause.is_set())
             self.assertFalse(self.desktop.events)
 
+    def test_explicit_send(self):
+        from access import review_required
+        from vision import Line
+        self.desktop.screenshot()
+        def blocked(task, label):
+            self.desktop.observer = Mock(lines=(Line(label, (3000, 3000, 6000, 6000)),))
+            return review_required(self.desktop, task, "desktop_pointer", [700, 470, "left"], {})
+        task = "Please send Maya a message saying hello"
+        self.assertFalse(blocked(task, "Send"))
+        self.assertFalse(review_required(self.desktop, task, "desktop_key", ["Enter"], {}))
+        self.assertFalse(blocked("Submit this form", "Submit"))
+        for label in ("Buy", "Delete", "Submit", "Send money"):
+            self.assertTrue(blocked(task, label))
+        for request in ("Send money to Maya", "Draft a message", "Don't send", "Type 'send hello'", "Send nothing, wait"):
+            self.assertTrue(blocked(request, "Send"))
+
     def test_stop_during_input(self):
         from portal import Paused
         with tempfile.TemporaryDirectory() as tmp, bridge(Path(tmp), self.desktop, self.job):
