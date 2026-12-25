@@ -53,7 +53,9 @@ class Tests(unittest.TestCase):
             server.desktop_pointer(1, 2, "left")
         self.session.screenshot()
         server.desktop_pointer(800, 534, "double")
-        self.assertEqual(len(self.session.events), 5)
+        # The first move of a new pointer is sent twice: Mutter can drop it.
+        self.assertEqual(len(self.session.events), 6)
+        self.assertEqual(self.session.events[0], self.session.events[1])
         name, (node, x, y) = self.session.events[0]
         self.assertEqual((name, node), ("NotifyPointerMotionAbsolute", 42))
         self.assertAlmostEqual(x, 900, delta=1)

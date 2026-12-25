@@ -212,6 +212,16 @@ class Session:
         self.native = self.capture.sample()[1]
         self.started = self.last = time.monotonic()
         self.check()
+        self.warm_input()
+
+    def warm_input(self):
+        """Mutter drops the first keyboard event of a new remote session while it
+        creates the virtual keymap. A lone Shift tap absorbs that loss harmlessly."""
+        with suppress(GLib.Error):
+            shift = Gdk.keyval_from_name("Shift_L")
+            self.call(RD, "NotifyKeyboardKeysym", V("(oa{sv}iu)", (self.path, {}, shift, 1)))
+            time.sleep(.02)
+            self.call(RD, "NotifyKeyboardKeysym", V("(oa{sv}iu)", (self.path, {}, shift, 0)))
 
     def park(self):
         """Stop per-task observation and input, leaving only the portal connection."""
@@ -358,9 +368,16 @@ class Session:
                     "stop sharing and check display scaling."
                 ) from error
         def glide(origin, target, dragging=False):
+            nonlocal position
             # A new session has no reliable cursor origin. Never invent a start point.
             if origin is None:
+                # A new virtual pointer can drop its first event. Repeat the whole
+                # anchored move so the following click lands on the target.
                 move(target)
+                self.delay(.03)
+                position = None
+                move(target)
+                self.delay(.02)
                 self.last_pointer = target
                 return
             distance = math.dist(origin, target)

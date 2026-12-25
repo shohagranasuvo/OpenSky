@@ -1,0 +1,220 @@
+"""Voice model catalog, on-device routing, batched input and the screenshot-first prompt.
+No microphone, real desktop, network or account is used."""
+import io
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+BASE = Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE))
+import access
+import background
+import online_voice
+import server
+import speech_models
+from test_setup import Sandbox
+
+
+def valid(value):
+    from model_info import valid_id
+    return valid_id(value) == value
+
+
+class Catalog(unittest.TestCase):
+    def test_every_local_model_is_listed_with_online_ones(self):
+        rows = speech_models.catalog(["voice-online"])
+        ids = [row[0] for row in rows]
+        self.assertEqual(ids[:len(speech_models.LOCAL)], [m.id for m in speech_models.LOCAL])
+        self.assertEqual(ids[-1], "voice-online")
+        for model_id, title, _detail, ready in rows[:-1]:
+            self.assertEqual(ready, speech_models.installed(speech_models.BY_ID[model_id]))
+            self.assertEqual("download" in title, not ready)
+        self.assertTrue(all(valid(i) for i in ids))
+
+    def test_effective_choice(self):
+        self.assertEqual(speech_models.effective("local-whisper-small"), "local-whisper-small")
+        with patch("model_info.AUDIO_MODEL", "voice-online"):
+            self.assertEqual(speech_models.effective(""), "")
+        with patch("model_info.AUDIO_MODEL", ""), patch.object(speech_models, "best_installed", return_value="x"):
+            self.assertEqual(speech_models.effective(""), "x")
+
+    def test_failed_hash_installs_nothing(self):
+        model = speech_models.LocalModel("local-test", "Test", "test.bin", "0" * 64, 4, True, "")
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(speech_models, "ROOT", Path(tmp)), \
+                patch.dict(speech_models.BY_ID, {"local-test": model}), \
+                patch.object(speech_models, "urlopen", return_value=io.BytesIO(b"evil")):
+            with self.assertRaisesRegex(RuntimeError, "Integrity"):
+                speech_models.install("local-test")
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], [])
+
+    def test_hallucinations_are_dropped(self):
+        for text in ("Thank you.", "[Music]", "♪♪", "Thanks for watching!", "ধন্যবাদ"):
+            self.assertTrue(speech_models.HALLUCINATION.match(text), text)
+        self.assertFalse(speech_models.HALLUCINATION.match("Thank you, now open Files"))
+
+
+class LocalRouting(unittest.IsolatedAsyncioTestCase):
+    def fake(self, heard, language="en"):
+        transcriber = Mock()
+        transcriber.return_value.transcribe.return_value = (heard, language)
+        return patch.object(speech_models, "LocalTranscriber", transcriber)
+
+    async def test_local_commands_never_reach_codex(self):
+        for phrase in ("Scroll down.", "Stop listening.", "Open YouTube in Brave.", "Find the newest PDF"):
+            with self.fake(phrase), patch.object(online_voice, "transcribe_online",
+                                                 side_effect=AssertionError("cloud call")):
+                text = await online_voice.transcribe(b"\1\0" * 8000, online_voice.TRANSLATE, threading.Event(),
+                                                     commands=True, selected_model="local-whisper-base")
+            self.assertEqual(text, phrase.rstrip("."))
+
+    async def test_chatter_and_bangla_use_text_cleanup_only(self):
+        calls = []
+
+        async def cleanup(pcm, mode, stop, **kwargs):
+            calls.append((pcm, kwargs["heard"]))
+            return "Open the calculator"
+
+        for heard, language in (("I think the weather is nice", "en"), ("ক্যালকুলেটর খোলো", "bn")):
+            with self.fake(heard, language), patch.object(online_voice, "transcribe_online", cleanup):
+                await online_voice.transcribe(b"\1\0" * 8000, online_voice.TRANSLATE, threading.Event(),
+                                              commands=True, selected_model="local-whisper-base")
+        self.assertEqual([c[1] for c in calls], ["I think the weather is nice", "ক্যালকুলেটর খোলো"])
+        self.assertTrue(all(pcm == b"" for pcm, _ in calls), "audio must never be uploaded")
+
+    async def test_connection_choice_is_respected(self):
+        connection = online_voice.SpeechConnection(selected_model="local-whisper-base")
+        with self.fake("Open files"):
+            text = await online_voice.transcribe(b"\1\0" * 8000, online_voice.TRANSLATE, threading.Event(),
+                                                 commands=True, connection=connection)
+        self.assertEqual(text, "Open files")
+        self.assertEqual(connection.transcript, "Open files")
+
+
+class Sequence(unittest.TestCase):
+    def setUp(self):
+        self.session = server.current = Sandbox()
+
+    def tearDown(self):
+        server.desktop_stop()
+
+    def test_validated_before_any_input(self):
+        self.session.screenshot()
+        bad = [[], [{"action": "type", "text": "a"}] * 9, [{"action": "fly"}],
+               [{"action": "click", "x": 1, "y": 2}, {"action": "click", "x": 3, "y": 4}],
+               [{"action": "type", "text": "ok"}, {"action": "key", "key": "NoSuchKey"}]]
+        for steps in bad:
+            with self.assertRaises(ValueError):
+                server.desktop_sequence(steps, show_result=False)
+        self.assertEqual(self.session.events, [])
+
+    def test_runs_in_order_and_records_plan(self):
+        job = background.Job("type", Mock())
+        self.session.active_job = job
+        self.session.screenshot()
+        server.desktop_sequence([{"action": "click", "x": 10, "y": 10}, {"action": "type", "text": "hi"},
+                                 {"action": "key", "key": "Return"}], show_result=False, plan=["Focus", "Type"])
+        names = [e[0] for e in self.session.events]
+        self.assertEqual(names[:2], ["NotifyPointerMotionAbsolute"] * 2)
+        self.assertIn("NotifyPointerButton", names)
+        self.assertEqual(self.session.events[-1][0], "NotifyKeyboardKeysym")
+        self.assertEqual(job.plan, ("Focus", "Type"))
+
+    def test_review_covers_each_step(self):
+        steps = [{"action": "type", "text": "hello"}, {"action": "key", "key": "Return"}]
+        self.assertTrue(access.review_required(self.session, "delete the old files", "desktop_sequence", [steps], {}))
+        self.assertFalse(access.review_required(self.session, "type hello", "desktop_sequence", [steps], {}))
+        self.assertIn("desktop_sequence", access.ACTIONS)
+
+
+class Control(unittest.TestCase):
+    def setUp(self):
+        import elements
+        self.elements = elements
+        self.session = server.current = Sandbox()
+        self.button = Mock()
+        self.button.get_role_name.return_value = "push button"
+        self.button.get_name.return_value = "Send"
+        elements.table.clear()
+        elements.table["e1"] = (self.button, "push button", "Send")
+
+    def tearDown(self):
+        self.elements.table.clear()
+        server.desktop_stop()
+
+    def test_name_must_match_latest_list(self):
+        self.session.screenshot()
+        with self.assertRaisesRegex(ValueError, "changed"):
+            server.desktop_control("e1", "Save", show_result=False)
+        with self.assertRaisesRegex(ValueError, "control steps|Control steps"):
+            server.desktop_sequence([{"action": "control", "element": "e1", "name": "Save"}], show_result=False)
+
+    def test_accessibility_error_keeps_session(self):
+        from gi.repository import GLib
+        self.session.screenshot()
+        with patch.object(self.elements, "_press", side_effect=GLib.Error("atspi_error")):
+            with self.assertRaisesRegex(ValueError, "observe before retrying"):
+                server.desktop_control("e1", "Send", show_result=False)
+        self.assertIs(server.current, self.session)
+        self.assertFalse(self.session.closed.is_set())
+
+    def test_paused_session_blocks_control(self):
+        self.session.screenshot()
+        self.session.paused.set()
+        with patch.object(self.elements, "_press") as press:
+            with self.assertRaises(Exception):
+                server.desktop_control("e1", "Send", show_result=False)
+            press.assert_not_called()
+
+    def test_risky_control_needs_explicit_request(self):
+        self.assertTrue(access.review_required(self.session, "write a reply to Maya", "desktop_control", ["e1"], {}))
+        self.assertFalse(access.review_required(self.session, "Send Maya a message saying hi",
+                                                "desktop_control", ["e1"], {}))
+        steps = [{"action": "control", "element": "e1", "name": "Send"}]
+        self.assertTrue(access.review_required(self.session, "draft a note", "desktop_sequence", [steps], {}))
+
+
+class FirstView(unittest.TestCase):
+    def test_screenshot_attached_before_flags(self):
+        session = Sandbox()
+        try:
+            job = background.Job("open files", Mock())
+            job.desktop = session
+            with tempfile.TemporaryDirectory() as tmp:
+                image, note = job.first_view(Path(tmp))
+                self.assertTrue(image.is_file())
+                self.assertIn("pixels", note)
+                self.assertIsNotNone(session.view, "the attached view must arm input")
+                captured = {}
+
+                class Proc:
+                    pid = 0
+                    returncode = 0
+
+                    def __init__(self, args, **_):
+                        captured["args"] = args
+                        self.stdin, self.stdout = io.BytesIO(), io.BytesIO()
+
+                    def poll(self):
+                        return 0
+
+                    def wait(self, timeout=None):
+                        return 0
+
+                with patch.object(background, "command", return_value=["codex", "exec", "--json", "-"]), \
+                        patch.object(background.subprocess, "Popen", Proc):
+                    job.desktop = session
+                    job.execute(Path(tmp))
+                args = captured["args"]
+                self.assertEqual(args[:4], ["codex", "exec", "-i", str(Path(tmp) / "screen.jpg")])
+                self.assertEqual(args[4], "--json")
+                self.assertEqual(args[-1], "-")
+        finally:
+            session.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

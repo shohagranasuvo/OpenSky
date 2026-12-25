@@ -52,7 +52,7 @@ class ScrollTests(unittest.TestCase):
             self.job.run()
         self.assertEqual(self.events[-1][0], "finished")
         self.assertEqual([e[0] for e in self.session.events],
-                         ["NotifyPointerMotionAbsolute", "NotifyPointerMotion"])
+                         ["NotifyPointerMotionAbsolute", "NotifyPointerMotion"] * 2)
         self.assertIsNone(navigation_command("move the pointer to the center and click"))
         self.assertIsNone(navigation_command("move the mouse to the center of the dialog"))
 
@@ -105,7 +105,7 @@ print(json.dumps(dict(type='turn.completed')))
         for mode in ('stopped', 'paused'):
             with self.subTest(mode=mode):
                 self.setUp()
-                def child(path):
+                def child(path, *_):
                     code = "import time;time.sleep(20)"
                     if mode == 'paused':
                         code = f"from pathlib import Path;Path({str(path / 'interrupted')!r}).touch();" + code

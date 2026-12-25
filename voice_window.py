@@ -18,6 +18,7 @@ from portal import Session
 import permissions
 import topbar
 from model_info import AUDIO_MODEL, DRIVE_MODEL, model_name, save_model, selected_model, valid_id
+import speech_models
 from online_voice import OnlineVoice, TRANSCRIBE, TRANSLATE
 from background import Job, ShortcutJob
 from continuous import ContinuousVoice, control, MAX_WAIT, CORRECTION
@@ -34,6 +35,13 @@ def label(text, css=None):
     return widget
 
 
+def icon(name, title, callback, style="flat"):
+    widget = Gtk.Button(icon_name=name, tooltip_text=title)
+    widget.add_css_class(style)
+    widget.connect("clicked", lambda *_: callback())
+    return widget
+
+
 def button(title, fn, css=None):
     widget = Gtk.Button(label=title)
     widget.connect("clicked", lambda *_: fn())
@@ -42,8 +50,8 @@ def button(title, fn, css=None):
     return widget
 
 
-LANGUAGES = {"English commands": "en", "Online · Speech to text": TRANSCRIBE,
-             "Online · Translate to English": TRANSLATE, "English dictation": "en",
+LANGUAGES = {"English commands": "en", "Hands-free · Original language": TRANSCRIBE,
+             "Hands-free · Translate to English": TRANSLATE, "English dictation": "en",
              "বাংলা · Bengali": "bn", "Hindi": "hi", "Español": "es", "Français": "fr",
              "Deutsch": "de", "Português": "pt", "Italiano": "it", "Arabic": "ar",
              "Chinese": "zh", "Japanese": "ja", "Korean": "ko", "Russian": "ru"}
@@ -56,6 +64,7 @@ class Panel:
         self.selected_audio_model = selected_model("voice", "")
         self.selected_drive_model = selected_model("drive", DRIVE_MODEL)
         self.loading_model_choices = False
+        self.online_voice_models = []
         self.last_drive_model = ""
         self.devices = []
         self.recent = []
@@ -88,12 +97,6 @@ class Panel:
         center = Gtk.Align.CENTER
         col = Gtk.Box(orientation=vertical, spacing=12)
         self.window.set_child(col)
-
-        def icon(name, title, callback, style="flat"):
-            widget = Gtk.Button(icon_name=name, tooltip_text=title)
-            widget.add_css_class(style)
-            widget.connect("clicked", lambda *_: callback())
-            return widget
 
         def centered(text, style):
             item = label(text, style)
@@ -203,18 +206,25 @@ class Panel:
         row.append(self.connect_button)
         self.talk_button = button("Set up voice", self.voice_setup)
         row.append(self.talk_button)
-        self.online_button = button("Online voice", self.online_setup)
+        self.online_button = button("Hands-free", self.online_setup)
+        self.online_button.set_tooltip_text("Talk to OpenSky continuously (F8)")
         row.append(self.online_button)
         self.options.append(row)
         model_row = Gtk.Box(spacing=8)
         model_row.append(self.model_picker)
         model_row.append(self.model_refresh)
         self.options.append(model_row)
-        self.voice_choice = self.model_choice_row("Voice model", "voice")
+        self.voice_status = Gtk.Label(xalign=0, wrap=True, visible=False)
+        self.voice_status.add_css_class("dim-label")
+        self.voice_status.add_css_class("model-status")
+        self.voice_choice = self.model_choice_row("Voice", "voice")
         self.options.append(self.voice_choice)
-        self.drive_choice = self.model_choice_row("Drive model", "drive")
+        self.options.append(self.voice_status)
+        self.voice_detail()
+        self.drive_choice = self.model_choice_row("Planner", "drive")
         self.options.append(self.drive_choice)
-        self.automic = Gtk.CheckButton(label="Listen on open · translate speech with OpenAI and run commands")
+        self.downloading = None
+        self.automic = Gtk.CheckButton(label="Listen when OpenSky opens and run spoken commands")
         self.automic.set_active(permissions.auto_listen())
         self.automic.connect("toggled", self.set_automic)
         self.options.append(self.automic)
@@ -313,16 +323,16 @@ class Panel:
         online = isinstance(run, (ContinuousVoice, OnlineVoice))
         listening = isinstance(run, ContinuousVoice) and run.ready and not run.stop.is_set()
         busy = (listening and run.processing) or (online and status in ("Translating…", "Transcribing…"))
-        speech_id = model_name(self.audio_model or AUDIO_MODEL)
+        speech_id = model_name(self.audio_model or speech_models.effective(self.selected_audio_model) or AUDIO_MODEL)
         if not online and (self.current or isinstance(job, VoiceJob) or self.dictation):
             speech = "Speech  ·  Local Whisper + Vosk"
         elif busy:
             speech = f"Speech  ·  {speech_id}  ·  " + ("Translating" if run.mode == TRANSLATE else "Transcribing")
         elif online:
-            state = "Speech detected" if listening and run.hearing else "Listening online"
+            state = "Speech detected" if listening and run.hearing else "Listening"
             speech = f"{state}  ·  {speech_id}"
         else:
-            speech = f"Voice AI  ·  {speech_id}  ·  Idle"
+            speech = f"Voice  ·  {speech_id}  ·  Idle"
         if listening:
             speech += f"  ·  {run.clips_sent} sent"
         if isinstance(job, ShortcutJob) or (not job and status in (*topbar.LOCAL.values(), "Opening app")):
@@ -461,32 +471,133 @@ class Panel:
 
     def model_choice_row(self, title, kind):
         row = Gtk.Box(spacing=8)
-        row.append(Gtk.Label(label=title, xalign=0))
-        picker = Gtk.DropDown.new_from_strings(["Use default"])
+        label = Gtk.Label(label=title, xalign=0, width_chars=7)
+        row.append(label)
+        picker = Gtk.DropDown.new_from_strings(["Automatic"])
         picker.set_hexpand(True)
-        picker.set_tooltip_text(f"Choose the {title.lower()} independently")
+        picker.set_tooltip_text("Speech recognition model" if kind == "voice" else
+                                "AI model that plans and runs Drive tasks")
         picker.connect("notify::selected", lambda *_: self.choose_model(kind, picker))
         row.append(picker)
-        row.append(button("Refresh", lambda: self.refresh_builtin_models(kind)))
+        if kind == "voice":
+            names = ["Auto language", "English", "বাংলা"]
+            self.speech_language = Gtk.DropDown.new_from_strings(names)
+            self.speech_language.set_tooltip_text("Spoken language. Choosing one makes on-device recognition about twice as fast.")
+            current = selected_model("voice_language", "")
+            self.speech_language.set_selected(("", "en", "bn").index(current) if current in ("", "en", "bn") else 0)
+            self.speech_language.connect("notify::selected", lambda *_: save_model(
+                "voice_language", ("", "en", "bn")[self.speech_language.get_selected()]))
+            row.append(self.speech_language)
+        refresh = icon("view-refresh-symbolic", "Refresh model list", lambda: self.refresh_builtin_models(kind))
+        row.append(refresh)
         setattr(self, f"{kind}_model_picker", picker)
+        setattr(self, f"{kind}_model_ids", [""])
+        if kind == "voice":
+            self.voice_rows([])
         return row
+
+    def voice_rows(self, online):
+        """Every voice model: on-device Whisper (downloaded or not) and online audio models."""
+        rows = speech_models.catalog(online)
+        best = speech_models.effective("")
+        auto = "Automatic · " + (model_name(best) if best else "online speech")
+        picker = self.voice_model_picker
+        self.voice_model_ids = ["", *(r[0] for r in rows)]
+        self.voice_model_ready = [True, *(r[3] for r in rows)]
+        self.loading_model_choices = True
+        picker.set_model(Gtk.StringList.new([auto, *(r[1] for r in rows)]))
+        current = self.selected_audio_model
+        picker.set_selected(self.voice_model_ids.index(current) if current in self.voice_model_ids else 0)
+        self.loading_model_choices = False
+        self.voice_detail()
+
+    def voice_detail(self, text=None):
+        if text is None:
+            choice = speech_models.effective(self.selected_audio_model)
+            if speech_models.is_local(choice):
+                model = speech_models.BY_ID[choice]
+                text = model.note + " Audio stays on this PC."
+            elif choice or self.selected_audio_model == "":
+                text = "Online speech. Audio clips go to OpenAI."
+            else:
+                text = "Download an on-device model to use voice without an online audio model."
+        self.voice_status.set_text(text)
+        choice = getattr(self, "voice_choice", None)
+        self.voice_status.set_visible(bool(text) and (choice is None or choice.get_visible()))
 
     def choose_model(self, kind, picker):
         if self.loading_model_choices:
             return
-        model = picker.get_model()
+        ids = getattr(self, f"{kind}_model_ids", None)
         index = picker.get_selected()
+        model = picker.get_model()
         if model is None or index >= model.get_n_items():
             return
-        value = "" if index == 0 else model.get_string(index)
+        if ids and index < len(ids):
+            value = ids[index]
+        else:
+            value = "" if index == 0 else model.get_string(index)
+        if kind == "voice" and speech_models.is_local(value) and not self.voice_model_ready[index]:
+            self.download_voice(value)
+            return
         save_model(kind, value)
         if kind == "voice":
             self.selected_audio_model = value
+            self.voice_detail()
+            self.warm_voice()
         else:
             self.selected_drive_model = value
             self.last_drive_model = value
         self.memory.clear()
         self.indicate()
+
+    def warm_voice(self):
+        choice = speech_models.effective(self.selected_audio_model)
+        if speech_models.is_local(choice):
+            def load():
+                try:
+                    speech_models.LocalTranscriber(choice).warm()
+                except Exception:
+                    pass
+            threading.Thread(target=load, daemon=True, name="opensky-voice-warm").start()
+
+    def download_voice(self, model_id):
+        if self.downloading:
+            self.voice_rows(self.online_voice_models)
+            return
+        model = speech_models.BY_ID[model_id]
+        cancel = threading.Event()
+        self.downloading = cancel
+        self.voice_model_picker.set_sensitive(False)
+        self.voice_detail(f"Downloading {model.label}… 0%")
+
+        def progress(done, total):
+            GLib.idle_add(self.voice_detail, f"Downloading {model.label}… {100 * done // total}%  "
+                                             f"({done // 1048576} of {total // 1048576} MB)")
+
+        def work():
+            error = ""
+            try:
+                speech_models.install(model_id, progress, cancel.is_set)
+            except Exception as exc:
+                error = str(exc)[:200] or "Download failed."
+            GLib.idle_add(self.voice_downloaded, model_id, error)
+
+        threading.Thread(target=work, daemon=True, name="opensky-voice-download").start()
+
+    def voice_downloaded(self, model_id, error):
+        self.downloading = None
+        self.voice_model_picker.set_sensitive(True)
+        if not error:
+            save_model("voice", model_id)
+            self.selected_audio_model = model_id
+        self.voice_rows(self.online_voice_models)
+        if error:
+            self.voice_detail("Download failed: " + error)
+        else:
+            self.warm_voice()
+            self.indicate()
+        return False
 
     def refresh_builtin_models(self, kind):
         capability = "audio" if kind == "voice" else "drive"
@@ -511,14 +622,22 @@ class Panel:
 
     def builtin_models_loaded(self, kind, result):
         picker = getattr(self, f"{kind}_model_picker")
-        current = self.selected_audio_model if kind == "voice" else self.selected_drive_model
+        if kind == "voice":
+            # The account may list no audio model. On-device models are always offered.
+            self.online_voice_models = result if isinstance(result, list) else []
+            if not self.downloading:
+                self.voice_rows(self.online_voice_models)
+            return False
+        current = self.selected_drive_model
         if isinstance(result, list):
-            values = ["Use default", *result]
+            self.drive_model_ids = ["", *result]
+            labels = ["Automatic · " + model_name(DRIVE_MODEL) if DRIVE_MODEL else "Automatic",
+                      *(model_name(m) for m in result)]
             self.loading_model_choices = True
-            picker.set_model(Gtk.StringList.new(values))
-            picker.set_selected(values.index(current) if current in values else 0)
+            picker.set_model(Gtk.StringList.new(labels))
+            picker.set_selected(self.drive_model_ids.index(current) if current in self.drive_model_ids else 0)
             self.loading_model_choices = False
-            picker.set_tooltip_text(f"{len(result)} available models")
+            picker.set_tooltip_text(f"{len(result)} models on your ChatGPT plan")
         else:
             picker.set_tooltip_text(result.get("error", "Could not load models."))
         return False
@@ -560,6 +679,7 @@ class Panel:
         self.model_refresh.set_visible(n in (1, 2, 3))
         self.voice_choice.set_visible(n == 0)
         self.drive_choice.set_visible(n == 0)
+        self.voice_status.set_visible(n == 0 and bool(self.voice_status.get_text()))
         self.target.set_visible(n in (1, 2, 3))
         self.target.set_placeholder_text("Required · running app name or pid:1234" if n == 3 else
                                          "Optional private window · app name or pid:1234")
@@ -581,7 +701,7 @@ class Panel:
             self.send.set_icon_name("go-up-symbolic")
         self.send.set_hexpand(n == 4)
         self.message.set_text([
-            "Type a task or press F8 for online voice.",
+            "Type a task or press F8 to talk hands-free.",
             "Explain what’s on screen without clicking or typing.",
             "Preview a plan without sending mouse or keyboard input.",
             "Work inside one running app through Linux accessibility.",
@@ -1089,7 +1209,7 @@ class Panel:
         online = list(LANGUAGES.values())[self.language.get_selected()]
         self.single_button.set_visible(online in (TRANSCRIBE, TRANSLATE) and not self.mode.get_selected())
         if online in (TRANSCRIBE, TRANSLATE):
-            self.title.set_text("Online voice")
+            self.title.set_text("Hands-free voice")
             if self.devices:
                 self.message.set_text("Speak in any language for an English command." if online == TRANSLATE
                                       else "Speak naturally. Keep your words in the original language.")
@@ -1213,8 +1333,13 @@ class Panel:
         self.single_button.set_sensitive(bool(self.devices))
 
     def online_disclosure(self):
-        self.disclosure.set_text("Audio clips, including background sounds and nearby voices, go to OpenAI. "
-                                 "Commands run automatically. Say “cancel” or “actually…” to interrupt.")
+        if speech_models.is_local(speech_models.effective(self.selected_audio_model)):
+            self.disclosure.set_text("Speech is recognized on this computer. Unclear phrases and other languages "
+                                     "are sent as text to OpenAI to translate. Commands run automatically. "
+                                     "Say “cancel” or “actually…” to interrupt.")
+        else:
+            self.disclosure.set_text("Audio clips, including background sounds and nearby voices, go to OpenAI. "
+                                     "Commands run automatically. Say “cancel” or “actually…” to interrupt.")
         self.footer.set_text("Say “stop listening” or press Ctrl+Alt+X  ·  18 seconds per command")
 
     def live_view(self, run, message):
@@ -1358,7 +1483,7 @@ class Panel:
             run.stop.set()
             return False
         if action == "models":
-            answer = (f"Online speech recognition uses {model_name(self.audio_model or AUDIO_MODEL)}. "
+            answer = (f"Speech recognition uses {model_name(self.audio_model or speech_models.effective(self.selected_audio_model) or AUDIO_MODEL)}. "
                       f"Drive uses {model_name(self.last_drive_model or DRIVE_MODEL)}.")
             if busy:
                 self.footer.set_text(answer)

@@ -17,3 +17,5 @@ ocr/
 
 !/sky.png
 !/docs/images/*.png
+
+bench/results/

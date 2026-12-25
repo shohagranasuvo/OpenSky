@@ -11,7 +11,9 @@ import socketserver
 import threading
 
 ACTIONS = ("desktop_status", "desktop_observe", "desktop_screenshot", "desktop_pointer",
-           "desktop_scroll", "desktop_key", "desktop_type")
+           "desktop_scroll", "desktop_key", "desktop_type", "desktop_sequence", "desktop_control")
+INPUT = ("desktop_key", "desktop_type", "desktop_pointer", "desktop_scroll", "desktop_sequence",
+         "desktop_control")
 
 
 def forward(path, name, args, kwargs):
@@ -54,6 +56,27 @@ def requested_action(task):
 
 def review_required(session, task, name, args, kwargs):
     """Extra checks for common commit actions. OCR alone cannot prove an action is safe."""
+    if name == "desktop_control":
+        import elements
+        number = args[0] if args else kwargs.get("element")
+        label = elements.name_of(number).strip()
+        return bool(RISK.match(label)) and label.casefold() != (requested_action(task) or "")
+    if name == "desktop_sequence":
+        steps = args[0] if args else kwargs.get("steps") or []
+        for step in steps if isinstance(steps, list) else []:
+            action = step.get("action") if isinstance(step, dict) else None
+            if action == "key":
+                sub = ("desktop_key", [step.get("key", ""), step.get("modifiers")], {})
+            elif action == "control":
+                sub = ("desktop_control", [step.get("element")], {})
+            elif action in ("click", "double", "right"):
+                sub = ("desktop_pointer", [step.get("x"), step.get("y"),
+                                           "left" if action == "click" else action], {})
+            else:
+                continue
+            if review_required(session, task, *sub):
+                return True
+        return False
     if name == "desktop_key":
         key = str(args[0] if args else kwargs.get("key", "")).casefold()
         modifiers = args[1] if len(args) > 1 else kwargs.get("modifiers")
@@ -99,7 +122,7 @@ def bridge(directory, session, job):
                     job.review = "Paused before a sensitive action. Check the screen and finish it yourself."
                     job.pause.set()
                     raise PermissionError(job.review)
-                sending = name in ("desktop_key", "desktop_type", "desktop_pointer", "desktop_scroll")
+                sending = name in INPUT
                 if sending:
                     job.input_failed = True
                 data = getattr(server, name)(*args, **kwargs)

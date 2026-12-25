@@ -40,8 +40,12 @@ def local_models(folder=None):
 AUDIO_MODEL, DRIVE_MODEL = local_models()
 
 
+KINDS = ("voice", "drive", "voice_language")
+LANGUAGES = ("", "en", "bn")
+
+
 def selected_model(kind, default=""):
-    if kind not in ("voice", "drive"):
+    if kind not in KINDS:
         raise ValueError("Unknown model preference.")
     try:
         data = json.loads((permissions.root() / "model-selection.json").read_text())
@@ -52,7 +56,7 @@ def selected_model(kind, default=""):
 
 
 def save_model(kind, value):
-    if kind not in ("voice", "drive") or (value and not valid_id(value)):
+    if kind not in KINDS or (value and not valid_id(value)) or (kind == "voice_language" and value not in LANGUAGES):
         raise ValueError("Choose a valid model ID.")
     folder = permissions.private_dir(permissions.root())
     path = folder / "model-selection.json"
@@ -70,6 +74,9 @@ def save_model(kind, value):
 
 
 def model_name(model):
+    import speech_models
+    if model in speech_models.BY_ID:
+        return speech_models.BY_ID[model].label + " (on device)"
     if not model:
         return "Auto"
     if model.startswith("gpt-"):

@@ -20,6 +20,10 @@ from conversation import Conversation
 
 class Transport(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        # Exercise the online route whatever on-device models this machine has.
+        route = patch.object(online.speech_models, "effective", side_effect=lambda selected: selected)
+        route.start()
+        self.addCleanup(route.stop)
         self.proc = Mock()
         self.proc.stdin.drain = AsyncMock()
         self.stop = threading.Event()
@@ -105,7 +109,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_model_no_upload(self):
         self.replies(self.models[:1], {})
-        with self.assertRaisesRegex(RuntimeError, "No audio model"):
+        with self.assertRaisesRegex(RuntimeError, "No online audio model"):
             await online.exchange(self.proc, bytes(500), online.TRANSCRIBE, self.stop)
         self.assertEqual(self.proc.stdin.write.call_count, 3)
 

@@ -22,6 +22,8 @@ TOOLS = {
     'desktop_pointer': 'Moving or clicking the pointer',
     'desktop_scroll': 'Scrolling',
     'desktop_type': 'Entering text',
+    'desktop_sequence': 'Running steps',
+    'desktop_control': 'Pressing a control',
     'desktop_stop': 'Ending screen sharing',
 }
 RULES = """You are OpenSky, a Linux desktop assistant. Use only ubuntu_desktop tools.
@@ -38,9 +40,16 @@ Ask only for missing or ambiguous details. Leave purchases, financial transfers 
 destructive actions for manual completion.
 For vertical scrolling in the focused view use desktop_key Page_Down or Page_Up.
 Do not move or click the pointer just to scroll. Verify the visible result.
-Start immediately with desktop_observe(include_image=true, plan=[...]). Include 2-5 short,
-specific steps for this request in plan. Cover every user constraint, target, and how to
-verify the final result. Do not spend a separate response narrating before observing.
+SPEED: work in as few responses as possible. Never call a tool only to list or inspect tools.
+If a current screenshot is attached, it is your first observation and input is armed: make
+your first tool call the first real action, and pass plan=[...] with it. Otherwise start
+with desktop_observe(include_image=true, plan=[...]). A plan has 2-5 short, specific steps
+covering every user constraint, target and how to verify the final result. Do not narrate.
+When an accessible element list is given, activate listed controls with
+desktop_control(element="eN", name=...) instead of clicking pixels: it is exact. Match the
+control by its quoted name, never by its id number. Several controls that stay in place
+(keypads, toolbars) can go in one desktop_sequence with "control" steps. Keyboard keys use
+"key" steps. Element ids change after every observation; use the latest list.
 Use the latest screenshot, not stale OCR or guesses. Work in screenshot pixels with no
 scaling. Locate the intended app first. Never type into OpenSky itself. Prefer a standard
 shortcut if it performs the exact requested action. Otherwise click the center of the
@@ -48,8 +57,13 @@ visible target directly (left or double as appropriate) without a separate move.
 use one drag with both endpoints. Use desktop_type for whole text, not individual key calls.
 Before typing check that the requested field has focus. Never overwrite unrelated content.
 In compatible Ubuntu fields use short chunks for Bangla and check the actual characters.
-Issue one desktop operation at a time with show_result=true. Use that image as the next
-observation. Wait for transitions with desktop_observe(after_revision=...,timeout_s=2).
+Batch with desktop_sequence when every target is already visible and will not move, e.g.
+click a field, type, then press Return. At most one click per batch: send further clicks
+separately and check each result. If the app accepts typed input for the same result
+(calculators, search boxes, forms), prefer typing and keys over clicking many buttons.
+Use single tools when a step opens a menu, dialog, page or window, or focus is uncertain.
+Always set show_result=true and use that image as the next observation. Wait for
+transitions with desktop_observe(after_revision=...,timeout_s=2).
 Compare actual progress against the plan. If an expected change is missing, check the
 screen again before changing strategy. Do not repeat an uncertain click, shortcut or text.
 If the situation changes, revise the plan on the next observation. If still blocked,
@@ -141,7 +155,8 @@ class Job:
         elif kind == "item.completed" and item.get("type") == "mcp_tool_call":
             if item.get("status") == "failed" or item.get("error"):
                 self.progress("Checking a blocked step")
-            elif item.get("tool") in ("desktop_pointer", "desktop_key", "desktop_type", "desktop_scroll"):
+            elif item.get("tool") in ("desktop_pointer", "desktop_key", "desktop_type", "desktop_scroll",
+                                      "desktop_sequence", "desktop_control"):
                 self.progress("Verifying result")
         elif kind == "item.completed" and item.get("type") == "agent_message":
             text = item.get("text", "").strip()
@@ -211,11 +226,39 @@ class Job:
                        + json.dumps(self.steps[-12:]) + "\n")
         return prompt + "User request: " + self.task
 
+    def first_view(self, directory):
+        """Attach the current screen to the first prompt. Saves the planner one or two round trips."""
+        session = self.desktop
+        if session is None or session.capture is None:
+            return None, ""
+        limit = time.monotonic() + .6
+        while self.panel_focused.is_set() and time.monotonic() < limit and not self.cancel.wait(.02):
+            pass
+        if self.cancel.wait(.25):  # let OpenSky finish minimizing
+            return None, ""
+        try:
+            data, (width, height) = session.screenshot()
+        except Exception:
+            return None, ""
+        image = directory / "screen.jpg"
+        image.write_bytes(data)
+        revision = session.observer.revision if session.observer else 0
+        import server
+        controls = server.element_note()
+        return image, (f"\nA current screenshot is attached: {width} x {height} pixels, revision "
+                       f"{revision}. Input is armed. It is your first observation.\n"
+                       + (controls + "\n" if controls else ""))
+
     def execute(self, directory):
         prompt = self.prompt()
         if self.cancel.is_set() or self.pause.is_set():
             return
         args = command(directory, self.model)
+        image, note = self.first_view(directory)
+        if image:
+            # -i takes several values, so put it where the next token is a flag.
+            args = [args[0], args[1], "-i", str(image), *args[2:]]
+            prompt = prompt.replace("User request: ", note + "User request: ", 1)
         if self.desktop and not self.resuming and len(self.task) <= 140 and re.match(
                 r"^(?:please )?(?:move|click|double.click|type|press|drag|scroll|zoom|switch)\b",
                 self.task, re.I) and not re.search(r"\b(?:then|after|before|until|except|unless|if)\b", self.task, re.I):

@@ -10,6 +10,8 @@ from functools import wraps
 from pathlib import Path
 from typing import Literal
 
+from typing_extensions import TypedDict
+
 from mcp import types
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -19,6 +21,7 @@ from portal import Session, Paused, capabilities, key_symbols, GLib, Gdk
 from vision import scale
 from interrupt import shortcut
 from access import ACTIONS, forward
+import elements
 
 proxy = os.environ.get("OPENSKY_BRIDGE")
 
@@ -212,7 +215,11 @@ def desktop_observe(after_revision: int | None = None, wait_text: str = "",
         state["lines"] = [{"text":line.text[:220],"box":scale(line.bounds,(10000,10000),dimensions)}
                           for line in state["lines"]]
         live.check()
-        return [types.TextContent(text=json.dumps(state, ensure_ascii=False)), *response]
+        note = element_note()
+        parts = [types.TextContent(text=json.dumps(state, ensure_ascii=False))]
+        if note:
+            parts.append(types.TextContent(text=note))
+        return [*parts, *response]
 
 
 @tool(read)
@@ -221,6 +228,14 @@ def desktop_screenshot() -> list[types.TextContent | types.ImageContent]:
     with active(False) as session:
         session.closed.wait(0.10)
         return picture(session)
+
+
+def element_note():
+    """Current accessible controls of the active window, as text for the planner."""
+    try:
+        return elements.describe(*elements.snapshot())
+    except Exception:
+        return ""
 
 
 def feedback(session, message, show_result, before):
@@ -236,16 +251,37 @@ def feedback(session, message, show_result, before):
         if not settled:
             result[0].text += (" No settled change detected. Check the expected result visually. "
                                "If unclear, observe again before further input. Do not replay the action.")
+        note = element_note()
+        if note:
+            result.insert(1, types.TextContent(text=note))
         return result
     return [types.TextContent(text=message)]
 
 
 @tool()
+def desktop_control(element: str, name: str, show_result: bool = True,
+                  plan: list[str] | None = None) -> list[types.TextContent | types.ImageContent]:
+    """Activate a listed accessible control exactly, by its id and exact name from the latest
+    element list (e.g. element="e12", name="Save"). Buttons, links, tabs, menu items, checkboxes.
+    For a text field it moves focus there. Faster and more precise than pixel clicks."""
+    with active() as session:
+        record_plan(session, plan)
+        if elements.name_of(element) != name:
+            raise ValueError("Element list changed. Use the number and name from the latest list.")
+        session.input_ready()
+        before = session.observer.revision if session.observer else 0
+        elements.press(element)
+        session.delay(.08)
+        return feedback(session, f"Pressed {name}.", show_result, before)
+
+
+@tool()
 def desktop_pointer(x: int, y: int, action: Literal["move", "left", "click", "right", "middle", "double", "drag"],
                     end_x: int | None = None, end_y: int | None = None,
-                    show_result: bool = False) -> list[types.TextContent | types.ImageContent]:
+                    show_result: bool = False, plan: list[str] | None = None) -> list[types.TextContent | types.ImageContent]:
     """Move or click at screenshot pixel (x,y). For a left-button drag include end_x and end_y."""
     with active() as session:
+        record_plan(session, plan)
         before = session.observer.revision if session.observer else 0
         session.pointer(x, y, "left" if action == "click" else action, end_x, end_y)
         return feedback(session, "Pointer input sent.", show_result, before)
@@ -264,32 +300,121 @@ def desktop_scroll(steps: int, horizontal: bool = False, show_result: bool = Fal
 
 @tool()
 def desktop_key(key: str, modifiers: list[Literal["ctrl", "alt", "shift", "super"]] | None = None,
-                show_result: bool = False) -> list[types.TextContent | types.ImageContent]:
+                show_result: bool = False, plan: list[str] | None = None) -> list[types.TextContent | types.ImageContent]:
     """Send one key or shortcut to the verified focused app. Examples: Enter, Tab, Escape, Left,
     F5, or key='c' with modifiers=['ctrl']. Never use for credentials or permission prompts.
     """
     symbols = key_symbols(key, modifiers or [])
     with active() as session:
+        record_plan(session, plan)
         before = session.observer.revision if session.observer else 0
         session.chord(symbols)
         return feedback(session, "Key input sent.", show_result, before)
 
 
 @tool()
-def desktop_type(text: str, show_result: bool = False) -> list[types.TextContent | types.ImageContent]:
+def desktop_type(text: str, show_result: bool = False, plan: list[str] | None = None) -> list[types.TextContent | types.ImageContent]:
     """Type up to 300 printable characters in the focused field using the active keyboard layout.
     Verify focus first. Never type secrets. Use desktop_key separately for Enter or Tab.
     Non-ASCII uses Ctrl+Shift+U composition in compatible Ubuntu text fields. Send
     short chunks for Unicode and check the image. Stop on mismatch, never type blind.
     """
+    check_text(text)
+    with active() as session:
+        record_plan(session, plan)
+        before = session.observer.revision if session.observer else 0
+        session.type_text(text)
+        return feedback(session, "Text input sent. Verify using desktop_observe.", show_result, before)
+
+
+class Step(TypedDict, total=False):
+    action: Literal["type", "key", "click", "double", "right", "control"]
+    element: str
+    name: str
+    text: str
+    key: str
+    modifiers: list[Literal["ctrl", "alt", "shift", "super"]]
+    x: int
+    y: int
+
+
+def check_text(text):
     if not 1 <= len(text) <= 300 or not text.isprintable():
         raise ValueError("Send 1 to 300 printable characters without control keys.")
     if sum(not c.isascii() for c in text) > 80:
         raise ValueError("Send at most 80 non-ASCII characters at a time and verify the result.")
+
+
+def sequence_steps(steps):
+    """Validate every step before any input is sent. Returns (kind, payload) tuples."""
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 8:
+        raise ValueError("Send 1 to 8 steps.")
+    plan = []
+    for step in steps:
+        action = step.get("action") if isinstance(step, dict) else None
+        if action == "type":
+            check_text(step.get("text", ""))
+            plan.append(("type", step["text"]))
+        elif action == "key":
+            plan.append(("key", (key_symbols(str(step.get("key", "")), list(step.get("modifiers") or [])),
+                                 str(step.get("key")), list(step.get("modifiers") or []))))
+        elif action == "control":
+            if not isinstance(step.get("element"), str) or elements.name_of(step["element"]) != step.get("name"):
+                raise ValueError("Control steps need element (like \"e12\") and its exact name from the "
+                                 "latest element list. Use action key for keyboard keys.")
+            plan.append(("control", (step["element"], step["name"])))
+        elif action in ("click", "double", "right"):
+            if not isinstance(step.get("x"), int) or not isinstance(step.get("y"), int):
+                raise ValueError("Click steps need integer x and y in screenshot pixels.")
+            if any(kind == "pointer" for kind, _ in plan):
+                raise ValueError("Use at most one click per desktop_sequence. Send further clicks "
+                                 "separately with show_result=true so each target is verified.")
+            plan.append(("pointer", (step["x"], step["y"], "left" if action == "click" else action)))
+        else:
+            raise ValueError("Each step needs action type, key, control, click, double or right.")
+    return plan
+
+
+def record_plan(session, plan):
+    if plan and session.active_job:
+        session.active_job.set_plan(plan)
+
+
+@tool()
+def desktop_sequence(steps: list[Step], show_result: bool = True,
+                     plan: list[str] | None = None) -> list[types.TextContent | types.ImageContent]:
+    """Run 1-8 input steps in order, then return one result image. Saves a round trip per step.
+    Step forms: {"action":"type","text":"..."}, {"action":"key","key":"Return","modifiers":["ctrl"]},
+    {"action":"control","element":"e12","name":"..."} from the latest element list (exact, any number),
+    {"action":"click"|"double"|"right","x":X,"y":Y} in screenshot pixels.
+    Batch only steps whose targets are visible in the latest screenshot and will not move,
+    such as clicking a field, typing, then pressing Return. At most one click per call.
+    Use separate calls when a step opens a menu, dialog, page or window. Stops at the first error.
+    """
+    actions = sequence_steps(steps)
     with active() as session:
+        record_plan(session, plan)
         before = session.observer.revision if session.observer else 0
-        session.type_text(text)
-        return feedback(session, "Text input sent. Verify using desktop_observe.", show_result, before)
+        for index, (kind, payload) in enumerate(actions):
+            if index:
+                session.delay(.06)
+                session.check(for_input=True)
+            try:
+                if kind == "type":
+                    session.type_text(payload)
+                elif kind == "key":
+                    session.chord(payload[0])
+                elif kind == "control":
+                    session.input_ready()
+                    elements.press(payload[0])
+                    session.delay(.08)
+                else:
+                    session.pointer(*payload)
+                    session.delay(.12)
+            except (ValueError, Paused) as error:
+                raise type(error)(f"Step {index + 1} of {len(actions)} failed: {error} "
+                                  f"Steps 1-{index} were sent. Observe before continuing.") from error
+        return feedback(session, f"{len(actions)} steps sent.", show_result, before)
 
 
 @tool()
