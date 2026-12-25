@@ -85,7 +85,7 @@ This downloads and verifies the multilingual Whisper base model (about 141 MiB).
 
 ## Online speech recognition
 
-In Drive, press **F8** from the OpenSky home screen. Check the selected microphone and translation mode, then press **Enter** or choose **Start hands-free**. Choose **One request** to send a single clip. Guide, Dry Run and Background support one editable transcript through **Start online**. Online voice requires a network connection and an audio-capable model on your Codex account.
+In Drive, press **F8** from the OpenSky home screen. Check the selected microphone and translation mode, then press **Enter** or choose **Start hands-free**. Choose **One request** for one task. Audio from spoken confirmations and follow-ups also goes to OpenAI. Guide, Dry Run and Background support one editable transcript through **Start online**. Online voice requires a network connection and an audio-capable model on your Codex account.
 
 In hands-free mode, start speaking once **Listening…** appears. Pause briefly between requests. OpenSky listens even while it transcribes earlier clips and runs tasks. Recognized instructions start automatically in order. Nearby speech can also reach OpenAI and trigger actions. Voice input has no idle or total time limit. Keep each instruction under 18 seconds. Network and account limits apply.
 

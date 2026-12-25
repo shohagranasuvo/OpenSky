@@ -74,7 +74,7 @@ def describe(status, live=False, waiting=0, sharing=False, activity="", elapsed=
              number=0, speech="", active_model=""):
     title, detail = {
         "": ("Ready · Mic off", "Press F8, then Enter in OpenSky to start voice"),
-        "Listening…": ("Listening · Local", "Speak now. Say “cancel” to interrupt or “stop listening” to end"),
+        "Listening…": ("Listening · Online" if live or "online" in speech.lower() else "Listening", "Speak now. Say “cancel” to interrupt or “stop listening” to end"),
         "Model info": ("Model info · Open menu", "Voice and Drive model details below"),
         "Hearing you": ("Hearing you…", "Pause briefly to send your command"),
         "Starting task": ("Planning", "Preparing the next action"),

@@ -1,6 +1,7 @@
 """Online speech transport and one-request mode."""
 import asyncio
 import base64
+from collections import deque
 from contextlib import closing
 import io
 import json
@@ -11,9 +12,10 @@ import tempfile
 import threading
 import time
 import wave
+from types import SimpleNamespace
 
 from model_info import valid_id
-from voice import check_device, command, Decoder, direct_request, listen, RATE, SpeechDetector, scroll_command
+from voice import check_device, command, direct_request, listen, RATE, scroll_command
 
 
 TRANSCRIBE = "online"
@@ -29,8 +31,10 @@ COMMAND_SCHEMA = {"type": "object", "properties": {
 
 
 class SpeechGate:
-    """Require five strong frames in a 224 ms window before accepting speech."""
+    """Split audio at pauses without a local speech model. Frames are 32 ms."""
     def __init__(self):
+        self.levels = deque(maxlen=12)
+        self.floor = 10.0
         self.reset()
 
     def reset(self):
@@ -38,14 +42,20 @@ class SpeechGate:
         self.active = False
         self.quiet = 0
 
-    def feed(self, frame, score):
-        # Some VAD scores decay slowly after an utterance. Reject silent frames
-        # independently of model state, including during a manual finish.
-        audible = score >= (.35 if self.active else .60) and max(
-            map(abs, memoryview(frame).cast("h")), default=0) >= 32
+    def feed(self, frame):
+        samples = memoryview(frame).cast("h")
+        level = sum(map(abs, samples)) / len(samples)
+        # A steady fan should not hold a clip open until the 18-second limit.
+        self.levels.append(level)
+        if len(self.levels) == self.levels.maxlen and max(self.levels) <= 1.35 * min(self.levels):
+            self.floor = sum(self.levels) / len(self.levels)
+        threshold = max(24, self.floor * (1.6 if self.active else 2.5))
+        audible = level >= threshold
         if not self.active:
-            self.recent = ((self.recent << 1) | int(audible)) & 127
-            self.active = self.recent.bit_count() >= 5
+            if not audible:
+                self.floor += .08 * (level - self.floor)
+            self.recent = ((self.recent << 1) | int(audible)) & 31
+            self.active = self.recent.bit_count() >= 3
         self.quiet = 0 if audible else self.quiet + 1
         return self.active
 
@@ -127,7 +137,7 @@ async def exchange(proc, pcm, mode, stop, *, commands=False, session=None):
               "Transcribe the spoken words in their original language and script. Preserve mixed languages.")
     if commands:
         prompt += (" For the hands-free assistant, return speech only for a clear request, question, "
-                   "correction, short follow-up, or voice control such as stop listening. "
+                   "correction, short follow-up, or voice control such as confirm, cancel or stop listening. "
                    "For casual conversation, background media or uncertain speech return empty text. "
                    "Do not turn statements into instructions or complete partial requests.")
         if mode == TRANSLATE:
@@ -253,8 +263,46 @@ async def transcribe(pcm, mode, stop, *, commands=False, connection=None, on_mod
             await session.close()
 
 
+class OnlineControls:
+    """Use the selected online language mode for confirmation and task control."""
+    def __init__(self, voice):
+        self.voice = voice
+        self.cancelled = voice.interrupted
+        self.reset()
+
+    def reset(self):
+        self.gate = SpeechGate()
+        self.pcm = bytearray()
+        self.pending = bytearray()
+
+    def feed(self, block):
+        self.pending.extend(block)
+        while len(self.pending) >= 1024:
+            frame = bytes(self.pending[:1024])
+            del self.pending[:1024]
+            self.pcm.extend(frame)
+            if not self.gate.feed(frame):
+                del self.pcm[:-12288]
+                continue
+            if len(self.pcm) > LIMIT:
+                raise RuntimeError("Voice control phrase too long.")
+            if self.gate.quiet < 14:
+                continue
+            voice = self.voice
+            if self.cancelled():
+                return
+            if not voice.unlocked() or check_device(voice.device) != voice.source:
+                voice.stop.set()
+                return
+            text = asyncio.run(transcribe(bytes(self.pcm), voice.mode,
+                                         SimpleNamespace(is_set=self.cancelled), commands=True))
+            self.reset()
+            if not self.cancelled() and voice.unlocked() and check_device(voice.device) == voice.source:
+                return text, float(bool(text))
+
+
 class OnlineVoice:
-    """A single clip with optional local confirmation."""
+    """A single clip with optional online confirmation."""
     def __init__(self, device, mode, emit, unlocked):
         self.device, self.mode, self.emit, self._unlocked = device, mode, emit, unlocked
         self.stop = threading.Event()
@@ -275,7 +323,6 @@ class OnlineVoice:
         return self.stop.is_set() or (self.session is not None and self.session.expired())
 
     def capture(self):
-        vad = SpeechDetector()
         deadline = time.monotonic() + 30
         def done():
             return self.stop.is_set() or self.finish.is_set() or time.monotonic() >= deadline
@@ -298,7 +345,7 @@ class OnlineVoice:
                     frame = bytes(pending[:1024])
                     del pending[:1024]
                     pcm.extend(frame)
-                    if not gate.feed(frame, vad.score(frame)):
+                    if not gate.feed(frame):
                         del pcm[:-12288]
                     if len(pcm) > LIMIT:
                         raise RuntimeError("Request too long. Speak for less than 18 seconds.")
@@ -333,13 +380,13 @@ class OnlineVoice:
         return (False, target) if target else (self.confirm(), None)
 
     def confirm(self):
-        # Confirmation must be a separate, local utterance.
+        # Confirmation must be a separate online utterance.
         if self.stop.is_set() or self.source != check_device(self.device):
             return False
         def done():
             return self.stop.is_set() or self.submit.is_set() or time.monotonic() >= deadline
         if self.decoder is None:
-            self.decoder = Decoder(self.stop.is_set)
+            self.decoder = OnlineControls(self)
         else:
             self.decoder.reset()
         deadline = time.monotonic() + 20

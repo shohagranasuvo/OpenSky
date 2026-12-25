@@ -139,15 +139,31 @@ class LocalDetection(unittest.TestCase):
     def test_gate_filters_silence_and_scattered_peaks(self):
         gate = online.SpeechGate()
         for _ in range(30):
-            self.assertFalse(gate.feed(bytes(1024), .99))
-        for score in [.88, 0, .87, .18]*30:
-            self.assertFalse(gate.feed(b"ab"*512, score))
+            self.assertFalse(gate.feed(bytes(1024)))
+        for frame in [b"ab"*512, bytes(1024), bytes(1024)]*30:
+            self.assertFalse(gate.feed(frame))
         gate.reset()
-        for _ in range(4):
-            self.assertFalse(gate.feed(b"ab"*512, .85))
-        self.assertTrue(gate.feed(b"ab"*512, .85))
-        self.assertTrue(gate.feed(bytes(1024), .99))
+        for _ in range(2):
+            self.assertFalse(gate.feed(b"ab"*512))
+        self.assertTrue(gate.feed(b"ab"*512))
+        self.assertTrue(gate.feed(bytes(1024)))
         self.assertEqual(gate.quiet, 1)
+
+    def test_quiet_followup_over_steady_noise(self):
+        gate = online.SpeechGate()
+        fan = bytes([35, 0])*512
+        for _ in range(40):
+            gate.feed(fan)
+        self.assertGreaterEqual(gate.quiet, continuous.END_FRAMES)
+        gate.reset()
+        for _ in range(20):
+            self.assertFalse(gate.feed(fan))
+        for level in (105, 150, 120, 95):
+            gate.feed(bytes([level, 0])*512)
+        self.assertTrue(gate.active)
+        for _ in range(continuous.END_FRAMES):
+            gate.feed(fan)
+        self.assertGreaterEqual(gate.quiet, continuous.END_FRAMES)
 
     def test_real_detector_silence_and_noise_no_traffic(self):
         import random
@@ -481,7 +497,8 @@ class HandsFree(unittest.TestCase):
         self.run.clips.put((time.monotonic(), b"two"))
         with patch.object(continuous, "transcribe", side_effect=[RuntimeError("offline"),"Stop listening"]) as send:
             self.run.consume()
-        self.assertEqual(send.await_count, 2)
+        self.assertEqual([call.args[:2] for call in send.await_args_list],
+                         [(b"one", self.run.mode), (b"two", self.run.mode)])
         self.run.emit.assert_any_call("notice","offline")
         self.assertTrue(self.run.stop.is_set())
 
@@ -492,15 +509,13 @@ class HandsFree(unittest.TestCase):
             release.wait(2)
             return "Stop listening."
         def stream(*_):
-            for _ in range(40):
-                yield b"ab"*512
+            for i in range(40):
+                yield b"ab"*512 if i < 10 else bytes(1024)
             if started.wait(2):
                 release.set()
             self.run.stop.wait(2)
         with patch.object(continuous, "transcribe", side_effect=delayed), \
-             patch.object(continuous, "listen", stream), \
-             patch.object(continuous, "SpeechDetector") as detector:
-            detector.return_value.score.side_effect = [1]*10 + [0]*30
+             patch.object(continuous, "listen", stream):
             self.run.run()
         self.assertTrue(release.is_set())
         self.assertTrue(self.run.stop.is_set())
@@ -513,11 +528,10 @@ class HandsFree(unittest.TestCase):
                     self.assertFalse(stopped())
                     yield bytes(1024)
             self.run.stop.set()
-        with patch.object(continuous, "listen", stream), patch.object(continuous, "SpeechDetector") as detector:
-            detector.return_value.score.return_value = 0
+        with patch.object(continuous, "listen", stream):
             self.run.capture()
         self.assertTrue(self.run.clips.empty())
-        self.assertEqual(detector.return_value.score.call_count,4)
+        self.assertEqual(self.run.emit.call_count, 4)
 
     def test_job_success_and_failure_leave_microphone_running(self):
         from background import Job
@@ -569,14 +583,15 @@ class Review(unittest.TestCase):
 
     @patch("online_voice.check_device", return_value=1)
     @patch("online_voice.listen")
-    @patch("online_voice.Decoder")
-    def test_requires_separate_confirmation(self, decoder, listen, device):
+    @patch("online_voice.transcribe")
+    def test_requires_separate_confirmation(self, send, listen, device):
         self.run.reviewed.set()
-        for speech, score, expected in [("hello", 1, False), ("confirm", .1, False),
-                                         ("confirm", .95, True), ("cancel", 1, False)]:
-            listen.return_value = (x for x in [bytes(100)])
-            decoder.return_value.feed.return_value = (speech, score)
+        for speech, expected in [("hello", False), ("", False), ("confirm", True), ("cancel", False)]:
+            listen.return_value = (x for x in [b"ab"*512*6, bytes(1024*16)])
+            send.return_value = speech
             self.assertEqual(self.run.confirm(), expected)
+        self.assertEqual(send.await_count, 4)
+        self.assertEqual(send.await_args.args[1], online.TRANSCRIBE)
         self.assertTrue(self.run.stop.is_set())
 
     @patch("online_voice.check_device", return_value=1)
@@ -587,18 +602,16 @@ class Review(unittest.TestCase):
         self.assertFalse(self.run.record())
         send.assert_not_called()
 
-    @patch("online_voice.SpeechDetector")
     @patch("online_voice.listen")
-    def test_one_clip_closed_before_upload(self, listen, detector):
+    def test_one_clip_closed_before_upload(self, listen):
         events = []
         def blocks():
             try:
-                for _ in range(60):
-                    yield b"ab"*512
+                for i in range(60):
+                    yield b"ab"*512 if i < 10 else bytes(1024)
             finally:
                 events.append("closed")
         listen.return_value = blocks()
-        detector.return_value.score.side_effect = [1]*10 + [0]*40
         self.assertEqual(len(self.run.capture()), 30*1024)
         self.assertEqual(events, ["closed"])
 

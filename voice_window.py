@@ -290,17 +290,19 @@ class Panel:
 
     def model_lines(self, status):
         run, job = self.online_request, self.job
+        if isinstance(job, VoiceJob) and isinstance(job.voice, OnlineVoice):
+            run = job.voice
         online = isinstance(run, (ContinuousVoice, OnlineVoice))
         listening = isinstance(run, ContinuousVoice) and run.ready and not run.stop.is_set()
         busy = (listening and run.processing) or (online and status in ("Translating…", "Transcribing…"))
         speech_id = model_name(self.audio_model or AUDIO_MODEL)
-        if self.current or isinstance(job, VoiceJob) or (self.dictation and not online):
+        if not online and (self.current or isinstance(job, VoiceJob) or self.dictation):
             speech = "Speech  ·  Local Whisper + Vosk"
         elif busy:
             speech = f"Speech  ·  {speech_id}  ·  " + ("Translating" if run.mode == TRANSLATE else "Transcribing")
-        elif listening or (online and status == "Listening…"):
-            state = "Speech detected" if listening and run.hearing else "Listening locally"
-            speech = f"{state}  ·  Silero VAD  ·  {speech_id} idle"
+        elif online:
+            state = "Speech detected" if listening and run.hearing else "Listening online"
+            speech = f"{state}  ·  {speech_id}"
         else:
             speech = f"Voice AI  ·  {speech_id}  ·  Idle"
         if listening:
@@ -957,7 +959,7 @@ class Panel:
                 self.online_disclosure()
                 self.primary.set_label("Start hands-free")
             else:
-                self.disclosure.set_text("Sends one voice clip to OpenAI using your Codex sign-in. Account limits apply.")
+                self.disclosure.set_text("Sends audio clips to OpenAI using your Codex sign-in. Account limits apply.")
                 self.footer.set_text("Up to 18 seconds  ·  No screen needed for transcription")
                 self.primary.set_label("Start online")
             return
@@ -1072,7 +1074,7 @@ class Panel:
         self.single_button.set_sensitive(bool(self.devices))
 
     def online_disclosure(self):
-        self.disclosure.set_text("Detected speech, including nearby voices, goes to OpenAI. "
+        self.disclosure.set_text("Audio clips, including background sounds and nearby voices, go to OpenAI. "
                                  "Commands run automatically. Say “cancel” or “actually…” to interrupt.")
         self.footer.set_text("Say “stop listening” or press Ctrl+Alt+X  ·  18 seconds per command")
 
@@ -1217,7 +1219,7 @@ class Panel:
             run.stop.set()
             return False
         if action == "models":
-            answer = (f"Silero VAD detects speech locally. Voice uses {model_name(self.audio_model or AUDIO_MODEL)}. "
+            answer = (f"Online speech recognition uses {model_name(self.audio_model or AUDIO_MODEL)}. "
                       f"Drive uses {model_name(self.last_drive_model or DRIVE_MODEL)}.")
             if busy:
                 self.footer.set_text(answer)
@@ -1354,7 +1356,7 @@ class Panel:
         self.dictation = run.stop
         subscription = subscribe_stop(bus, run.stop)
         self.secondary.set_label("Cancel")
-        self.disclosure.set_text("Sending one request to OpenAI. In Drive, scrolling uses desktop access.")
+        self.disclosure.set_text("OpenAI processes your request, spoken confirmation and voice controls.")
         self.footer.set_text("Up to 18 seconds  ·  Ctrl+Alt+X cancels")
         self.message.set_text("Starting the microphone…")
         self.indicate("Starting mic")
@@ -1426,11 +1428,11 @@ class Panel:
             self.primary.set_sensitive(False)
             self.primary.set_label("Please wait")
         elif event == "preview":
-            self.state.set_text("Local mic on")
+            self.state.set_text("Online mic on")
             self.indicate("Say confirm")
             self.title.set_text("Review your task")
             self.message.set_text("Say “confirm” or “cancel” in English within 20 seconds. You can also edit the text and press Enter.")
-            self.disclosure.set_text("Drive can see and control your desktop. Spoken confirmation keeps voice controls on during the task and for 15 seconds after.")
+            self.disclosure.set_text("OpenAI processes confirmation and follow-up audio during the task and for 15 seconds after.")
             self.footer.set_text("Run task uses text only  ·  Ctrl+Alt+X stops")
             self.primary.set_label("Run task")
             self.primary.set_sensitive(True)
