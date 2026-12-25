@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 from interrupt import shortcut, subscribe_stop
 from portal import Session
 import permissions
+import topbar
 from background import Job
 from conversation import Conversation
 from linux_engine import LinuxJob, MODES, ENGINE, PROVIDERS, validate
@@ -43,6 +44,8 @@ LANGUAGES = {"English commands": "en", "English dictation": "en",
 
 class Panel:
     def __init__(self, app):
+        self.bar = None
+        self.devices = []
         self.recent = []
         self.memory = Conversation()
         self.dictation = None
@@ -86,6 +89,9 @@ class Panel:
             return item
 
         header = Gtk.Box(spacing=5, margin_start=24, margin_end=14, margin_top=12)
+        logo = Gtk.Image.new_from_file(str(ROOT / "opensky.svg"))
+        logo.set_pixel_size(28)
+        header.append(logo)
         header.append(label("OpenSky", "name"))
         self.state = label("Mic off", "status")
         self.state.set_hexpand(True)
@@ -200,8 +206,8 @@ class Panel:
         self.task = Gtk.Entry(placeholder_text="Review your task")
         self.task.connect("activate", lambda *_: self.activate())
         self.tray.append(self.task)
-        self.disclosure = centered("Voice mode listens for corrections during tasks and for 15 seconds after each spoken Drive task. "
-                                   "Nearby audio can trigger commands.", "note")
+        self.disclosure = centered("Shortcuts and supported browser requests start immediately. Other tasks need “confirm”. "
+                                   "The mic stays on for corrections during Drive and 15 seconds after.", "note")
         self.tray.append(self.disclosure)
         self.scope = centered("Codex can see the screen and control input during tasks. OpenSky remembers access where supported. End sharing anytime.", "note")
         self.tray.append(self.scope)
@@ -226,6 +232,20 @@ class Panel:
             field.connect("changed", lambda *_: self.memory.clear())
         self.select_mode()
         self.text_panel.bind_property("visible", self.history_button, "visible", GObject.BindingFlags.SYNC_CREATE)
+
+    def indicate(self, status=""):
+        if self.bar:
+            self.bar.update(status)
+
+    def bar_stop(self):
+        if self.job:
+            self.stop_job()
+        elif self.current or self.dictation:
+            self.cancel()
+        elif self.requesting:
+            self.requesting.closed.set()
+        elif self.grant:
+            self.end_access()
 
     def change_provider(self, *_):
         self.provider.set_text("")
@@ -356,12 +376,14 @@ class Panel:
 
     def hold_access(self, session):
         self.grant = session
+        self.indicate("Sharing")
         self.release.set_visible(True)
         self.connect_button.set_visible(False)
         self.state.set_text("Sharing · Mic off")
         GLib.timeout_add(400, self.check_access, session)
 
     def end_access(self):
+        self.indicate()
         if self.grant:
             session, self.grant = self.grant, None
             session.close()
@@ -393,6 +415,7 @@ class Panel:
             self.message.set_text(str(exc))
             return
         self.idle("Use the Ubuntu screen picker if prompted.")
+        self.indicate("Connecting…")
         self.requesting = session
         self.title.set_text("Connecting to Ubuntu…")
         self.text_panel.set_visible(False)
@@ -473,6 +496,9 @@ class Panel:
         worker.context = self.memory.hint(job.scope)
         self.access_settings.set_sensitive(False)
         self.job = job
+        self.indicate("Starting task")
+        if voice and self.bar and self.bar.ready:
+            self.window.minimize()
         self.started = time.monotonic()
         self.subscription = subscribe_stop(self.window.get_application().get_dbus_connection(), job.cancel)
         self.tick(job)
@@ -495,6 +521,7 @@ class Panel:
         if job is not self.job:
             return False
         if kind == "consent":
+            self.indicate("Review access")
             if not job.cancel.is_set():
                 self.title.set_text("Allow sharing?")
                 self.message.set_text("Allow this recipient for future tasks, or stop to decline.")
@@ -506,6 +533,7 @@ class Panel:
             return False
         if kind == "follow":
             if not job.pending and not job.cancel.is_set():
+                self.indicate("Listening…")
                 self.title.set_text("Result")
                 self.message.set_text("Say “now…” followed by your next task.")
                 self.log.set_text(value)
@@ -515,6 +543,7 @@ class Panel:
             return False
         if kind in ("switching", "switch"):
             if not job.cancel.is_set() and not job.pause.is_set():
+                self.indicate("Confirm switch" if kind == "switch" else "Pausing…")
                 self.title.set_text("Switch tasks?" if kind == "switch" else "Pausing…")
                 self.message.set_text("Say “confirm” or “cancel” within 20 seconds." if kind == "switch"
                                       else "Waiting for the current task to stop.")
@@ -529,6 +558,7 @@ class Panel:
             return False
         if kind == "progress":
             if not job.cancel.is_set() and not job.pause.is_set():
+                self.indicate(topbar.step(value))
                 self.message.set_text(value[:115])
                 self.log.set_text("\n".join("•  " + step for step in job.steps[-15:]))
                 GLib.idle_add(self.scroll_end, job)
@@ -563,6 +593,11 @@ class Panel:
         self.record(job, kind, value)
         title = {"paused": "Paused", "stopped": "Stopped", "finished": "Result",
                  "failed": "Task interrupted"}[kind]
+        self.indicate({"finished": "Task ended", "stopped": "Stopped", "paused": "Paused",
+                       "failed": "Check OpenSky"}[kind])
+        if kind == "paused" and worker.review:
+            self.indicate("Review action")
+            self.window.present()
         self.title.set_text(title)
         self.message.set_text("")
         self.state.set_text("Sharing · Mic off" if self.grant else "Mic off")
@@ -622,6 +657,7 @@ class Panel:
         if self.job:
             if isinstance(self.job, VoiceJob):
                 self.job.worker.pause.set()
+            self.indicate("Pausing…")
             self.job.pause.set()
             self.pause_button.set_sensitive(False)
             self.message.set_text("Pausing…")
@@ -633,6 +669,7 @@ class Panel:
 
     def stop_job(self):
         if self.job:
+            self.indicate("Stopping…")
             self.job.cancel.set()
             self.stop_button.set_sensitive(False)
             self.pause_button.set_sensitive(False)
@@ -692,6 +729,7 @@ class Panel:
             self.entry.set_text("")
 
     def idle(self, message):
+        self.indicate("Sharing" if self.grant else "")
         self.activity.set_visible(False)
         self.current = None
         self.state.set_text("Sharing · Mic off" if self.grant else "Mic off")
@@ -720,20 +758,22 @@ class Panel:
         self.secondary.remove_css_class("destructive-action")
 
     def refresh(self):
+        selected = self.mic.get_selected()
+        previous = self.devices[selected] if selected < len(self.devices) else None
         self.devices = []
         try:
             info = microphones()
             default = pulse("get-default-source")
-            # Prefer a local mic over Bluetooth loopbacks that can route to playback.
+            # Respect a real default source. Prefer the digital mic if it is a monitor.
             self.devices = sorted(info, key=lambda name: (
-                name.startswith("bluez_"), name != default and not default.startswith("bluez_"),
-                "digital microphone" not in info[name]["description"].lower(), name != default))
+                info[name]["mute"], name != default, name.startswith("bluez_"),
+                "digital microphone" not in info[name]["description"].lower()))
             if not self.devices:
                 raise RuntimeError("No input found. Connect a microphone and press Refresh.")
             names = [info[k]["description"] + (" (muted)" if info[k]["mute"] else "")
                      for k in self.devices]
             self.mic.set_model(Gtk.StringList.new(names))
-            self.mic.set_selected(0)
+            self.mic.set_selected(self.devices.index(previous) if previous in self.devices else 0)
         except (ValueError, RuntimeError) as error:
             self.devices = []
             self.mic.set_model(None)
@@ -746,6 +786,7 @@ class Panel:
         device = self.devices[self.mic.get_selected()]
         language = list(LANGUAGES.values())[self.language.get_selected()]
         self.language.set_visible(False)
+        self.indicate("Starting mic")
         stop = self.dictation = threading.Event()
         bus = self.window.get_application().get_dbus_connection()
         sub = subscribe_stop(bus, stop)
@@ -775,6 +816,7 @@ class Panel:
                     first = True
                     for block in blocks:
                         if first:
+                            GLib.idle_add(self.indicate, "Dictating…")
                             GLib.idle_add(self.state.set_text, "Mic on")
                             GLib.idle_add(self.message.set_text, "Listening for your task…")
                             first = False
@@ -823,6 +865,7 @@ class Panel:
         self.desktop_only.set_visible(False)
         self.scope.set_visible(False)
         self.current = run
+        self.indicate("Starting mic")
         self.text_panel.set_visible(False)
         self.resume_visible = False
         self.inputs.set_visible(False)
@@ -910,6 +953,7 @@ class Panel:
         if run.session.closed.is_set():
             return False
         if event == "permission":
+            self.indicate("Connecting…")
             self.state.set_text("Waiting for Ubuntu")
             self.message.set_text(value)
         elif event == "meter":
@@ -919,6 +963,10 @@ class Panel:
                 bar.set_size_request(7, int(height * (0.65 + peak)))
             self.heard.set_text(partial.replace("[unk]", "…") or "Listening for speech…")
         else:
+            self.indicate({"task_preview": "Say confirm", "preview": "Say confirm",
+                           "paused": "Paused", "action": topbar.LOCAL.get(value, "Command sent"),
+                           "dictate": "Dictating…",
+                           "show": "Listening…"}.get(event, "Listening…"))
             paused = event == "paused"
             self.title.set_text("Paused" if paused else "Listening…")
             self.resume_visible = paused
@@ -939,7 +987,13 @@ class Panel:
                          else "Say your search now, then wait for the preview.")
             elif event == "action":
                 value = "Command sent  •  " + value
+                GLib.timeout_add(1800, self.after_action, run, value)
             self.message.set_text(value)
+        return False
+
+    def after_action(self, run, message):
+        if self.current is run and self.message.get_text() == message:
+            self.indicate("Listening…")
         return False
 
 
@@ -950,6 +1004,9 @@ def main():
     def show(application):
         if not application.get_windows():
             application.panel = Panel(application)
+            panel = application.panel
+            panel.bar = topbar.TopBar(panel.window.present, panel.bar_stop)
+            application.connect("shutdown", lambda *_: panel.bar.close())
         application.panel.window.present()
     app.connect("activate", show)
     return app.run(None)

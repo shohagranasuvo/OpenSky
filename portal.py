@@ -108,6 +108,7 @@ class Session:
     remember = False
     saved = False
     parked = False
+    active_job = None
 
     def __init__(self):
         self.bus = session_bus()
@@ -245,6 +246,10 @@ class Session:
         self.check()
 
     def input_ready(self):
+        # A voice switch must interrupt a long typing or drag action between events.
+        job = self.active_job
+        if job and (job.cancel.is_set() or job.pause.is_set()):
+            raise Paused("Task interrupted.")
         if self.parked:
             raise Paused("Desktop access is idle.")
         if self.guard and not self.guard.thread.is_alive():

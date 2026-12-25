@@ -13,7 +13,7 @@ fi
 /usr/bin/python3 -m venv --system-site-packages .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -I setup_voice.py
-for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py test_engine.py test_permissions.py test_context.py; do
+for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py test_engine.py test_permissions.py test_context.py test_speech.py; do
     .venv/bin/python -I "$suite"
 done
 .venv/bin/python -I - <<'PY'

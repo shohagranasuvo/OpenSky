@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="568" viewBox="0 0 1200 568">
+  <defs>
+    <linearGradient id="paper" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#ffe7d9"/><stop offset=".35" stop-color="#f7f5f1"/><stop offset=".73" stop-color="#f7f6f4"/><stop offset="1" stop-color="#dceafa"/>
+    </linearGradient>
+    <marker id="tip" orient="auto" markerWidth="8" markerHeight="8" refX="7" refY="4">
+      <path d="M1 1L7 4 1 7" fill="none" stroke="#fa602d" stroke-width="1.6"/>
+    </marker>
+    <style>
+      text {font-family:Inter,Ubuntu,Arial,sans-serif;fill:#515d70;font-size:17px}
+      .heading {font-size:22px;font-weight:700;fill:#171b22}
+      .card {fill:white;stroke:#dedede}
+      .flow {fill:none;stroke:#fa602d;stroke-width:2;marker-end:url(#tip)}
+      .action {fill:#fafafa;font-family:monospace;font-size:16px}
+    </style>
+  </defs>
+  <rect width="1200" height="568" fill="url(#paper)" rx="28"/>
+  <text x="55" y="68" style="font-size:40px;fill:#15171b;font-weight:bold">How Drive works</text>
+  <text x="57" y="103" style="font-size:19px">Speak a request or type it. OpenSky checks each desktop action as it arrives.</text>
+  <path class="flow" d="M286 222H347"/>
+  <path class="flow" d="M286 392H347"/>
+  <path class="flow" d="M512 346V317"/>
+  <path class="flow" d="M678 222H737"/>
+  <path class="flow" d="M678 390C717 390 697 265 737 265"/>
+  <path class="flow" d="M946 231H1001"/>
+  <path class="flow" stroke-dasharray="3 6" d="M1073 306V497Q1073 516 1054 516H686M484 516H45Q21 516 21 492V246Q21 224 52 224"/>
+  <text x="500" y="522">Fresh screen frames</text>
+  <rect x="55" y="150" width="231" height="150" rx="18" class="card"/>
+  <g fill="none" stroke="#fa602d" stroke-width="2">
+    <rect x="77" y="173" width="27" height="18" rx="3"/>
+    <path d="M91 191V197M83 197H99" stroke-linecap="round"/>
+  </g>
+  <text class="heading" x="76" y="229">Screen</text>
+  <text x="76" y="257">Track changes and</text><text x="76" y="279">read visible text.</text>
+  <rect x="55" y="320" width="231" height="150" rx="18" class="card"/>
+  <path d="M78 349V358M84 344V363M90 340V367M96 346V361M102 349V358" stroke-width="3" stroke="#fa602d" stroke-linecap="round"/>
+  <text class="heading" x="76" y="395">Voice</text>
+  <text x="76" y="423">Listen for pause and</text><text x="76" y="446">stop while you speak.</text>
+  <rect x="350" y="139" width="328" height="176" rx="18" class="card"/>
+  <text class="heading" x="372" y="177">Codex planner</text>
+  <rect x="372" y="195" width="284" height="100" rx="12" fill="#16191e"/>
+  <text class="action" x="390" y="222">01   Check the screen</text>
+  <text class="action" x="390" y="250">02   Press F5</text>
+  <text class="action" x="390" y="278">03   Verify the result</text>
+  <rect x="350" y="348" width="328" height="122" rx="18" class="card"/>
+  <text class="heading" x="372" y="383">Local decision</text>
+  <text x="372" y="414">Run a shortcut, start Drive</text><text x="372" y="437">or ask for confirmation.</text>
+  <rect x="740" y="163" width="206" height="143" rx="18" class="card"/>
+  <text class="heading" x="760" y="201">Safety checks</text>
+  <text x="760" y="231">Check access and</text><text x="760" y="254">pause on detected</text><text x="760" y="277">sensitive actions.</text>
+  <rect x="1004" y="163" width="148" height="143" rx="18" class="card"/>
+  <text class="heading" x="1022" y="201">Ubuntu</text>
+  <text x="1022" y="231">Send mouse</text><text x="1022" y="254">or keyboard</text><text x="1022" y="277">input.</text>
+  <rect x="740" y="348" width="298" height="122" rx="18" class="card"/>
+  <text class="heading" x="761" y="383">Take over</text>
+  <text x="761" y="414">Move the mouse to pause.</text><text x="761" y="437">Press Ctrl+Alt+X to stop.</text>
+</svg>

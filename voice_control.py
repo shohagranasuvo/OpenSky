@@ -77,8 +77,8 @@ class VoiceJob(Job):
     def monitor(self):
         decoder = self.voice.decoder
         decoder.cancelled = self.interrupted
-        # Transcribe full utterances. A small command grammar can mistake media for commands.
-        decoder.reset(True)
+        # Check protective controls as speech arrives. Only full speech can start a switch.
+        decoder.reset()
         device = self.voice.device
         index = check_device(device)
         check_at = 0
@@ -93,7 +93,7 @@ class VoiceJob(Job):
                         return
                     check_at = now + 1
                 if self.pending and self.finished.is_set() and not self.ready.is_set():
-                    decoder.reset(True)
+                    decoder.reset()
                     self.deadline = now + 20
                     self.ready.set()
                     self.emit("switch", self.pending)
@@ -102,7 +102,7 @@ class VoiceJob(Job):
                     self.handle(*result)
                     if self.confirmed or self.interrupted():
                         return
-                    decoder.reset(True)
+                    decoder.reset()
 
     def run(self):
         thread = threading.Thread(target=self.worker.run, name="opensky-desktop")

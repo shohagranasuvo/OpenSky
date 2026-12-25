@@ -18,6 +18,16 @@ Type or speak a task in a native GTK 4 window on Ubuntu. Use **Drive** for direc
 
 **Ctrl+Alt+X ends a running task.** With OpenSky focused, you can also press Escape twice within 0.7 seconds. In Drive, moving the mouse or using the keyboard during automation pauses the task.
 
+## Follow the blue icon
+
+On Ubuntu GNOME, look for the blue OpenSky icon on the right of the top bar. It shows short updates like **Listening…**, **Checking screen**, **Typing** and **Paused**. When a spoken Drive task starts, OpenSky minimizes if the indicator is connected. Click the icon and choose **Show OpenSky** for details or **Stop task and sharing** to end access. The panel never displays dictated text or screen contents.
+
+![Voice and screen input, local decisions, Codex planning, safety checks, and desktop control](docs/images/drive.svg)
+
+Drive checks the shared screen and sends each requested desktop operation through the local input controls. It watches for screen changes and physical takeover. Partial speech can interrupt a task. Only a complete phrase can start one.
+
+OpenSky asks Codex to leave sensitive final steps to you. Extra local checks pause Drive on some risky keystrokes and clicks on recognized buttons such as **Send** or **Buy**. Text recognition can miss buttons or misread labels. Review important actions yourself.
+
 ## Which mode should I choose?
 
 | Mode | Example | What it can do |
@@ -53,14 +63,15 @@ Open the history icon and turn off **Use recent context for follow-ups** to disc
 - **Pause** or move the mouse during a Drive task to take over. OpenSky ends that run. **Resume** checks the current screen and sends the previous request and recent progress so Codex can check what already happened.
 - **Stop** cancels the current run. It cannot undo actions already taken.
 - **Change by text** in Drive. Pause, type in **Type a different task…** and press Enter or choose **Change task**. The old task stays stopped and the microphone stays off. In Guide, Dry Run and Background, use **Stop** before submitting another request.
-- **Switch by voice** during a confirmed spoken task. For example, say “Open Brave and play YouTube”, confirm, then say “FB” or “switch to Facebook”. The old worker stops. Review the proposed switch and say **confirm** within 20 seconds. The new request asks Codex to pause the relevant video and open Facebook. OpenSky reuses your existing grant if available. Cancel or silence leaves an interrupted task paused.
-- During a confirmed English Drive task, say **actually, open my Downloads folder** to redirect it. After it finishes, you have 15 seconds to say **now find the newest PDF**. Wait for the preview and say **confirm**. Each change needs fresh confirmation. Choose **Finish listening** to end it early. Text tasks leave the microphone off.
+- **Switch by voice** during a spoken Drive task. For example, say “Open Brave and play YouTube”. If a preview appears, say **confirm**. While it runs, say “FB” or “switch to Facebook”. The old worker stops. Review the proposed switch and say **confirm** within 20 seconds. The new request asks Codex to pause the relevant video and open Facebook. OpenSky reuses your existing grant if available. Cancel or silence leaves an interrupted task paused.
+- During an English Drive task, say **actually, open my Downloads folder** to redirect it. After it finishes, you have 15 seconds to say **now find the newest PDF**. Wait for the preview and say **confirm**. Each change needs fresh confirmation. Choose **Finish listening** to end it early. Text tasks leave the microphone off.
 
 ## What can I say?
 
 | Example | What happens |
 | --- | --- |
 | Open files, open calculator, open settings | Launches an installed application locally. |
+| Open Brave and play YouTube, open Chess.com in Brave | Starts Drive when recognized clearly. A preview asks for confirmation if the recognizer is less certain. |
 | Scroll down, switch window, new tab, next tab, zoom in | Acts on the current window or pointer location. |
 | Search YouTube | Waits for a query and asks you to confirm before opening the search. |
 | Open Downloads and find the newest PDF | Shows the recognized task for confirmation before sending it to Codex. |

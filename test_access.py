@@ -46,6 +46,26 @@ class Access(unittest.TestCase):
             self.assertFalse(sock.exists())
             self.assertTrue(self.desktop.closed.is_set())
 
+    def test_block_sensitive_click_before_input(self):
+        from vision import Line
+        self.desktop.observer = Mock(lines=(Line("Send", (3000, 3000, 6000, 6000)),))
+        with tempfile.TemporaryDirectory() as tmp, bridge(Path(tmp), self.desktop, self.job):
+            sock = Path(tmp) / "desktop.sock"
+            self.desktop.screenshot()
+            with self.assertRaisesRegex(PermissionError, "sensitive action"):
+                forward(sock, "desktop_pointer", [], {"x": 700, "y": 470, "action": "left"})
+            self.assertTrue(self.job.pause.is_set())
+            self.assertFalse(self.desktop.events)
+
+    def test_stop_during_input(self):
+        from portal import Paused
+        with tempfile.TemporaryDirectory() as tmp, bridge(Path(tmp), self.desktop, self.job):
+            self.desktop.input_ready()
+            self.job.pause.set()
+            with self.assertRaises(Paused):
+                self.desktop.input_ready()
+        self.assertIsNone(self.desktop.active_job)
+
     def test_decline_keeps_request_without_running_it(self):
         panel = Mock(closing=False)
         Panel.access_ready(panel, self.desktop, ("open browser", (), None), "Declined")

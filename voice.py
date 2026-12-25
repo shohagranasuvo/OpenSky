@@ -34,6 +34,8 @@ APPS = {
 }
 SITES = {
     "youtube": "https://www.youtube.com/",
+    "facebook": "https://www.facebook.com/",
+    "chess": "https://www.chess.com/",
     "canva": "https://www.canva.com/",
     "github": "https://github.com/",
     "browser": "https://www.google.com/",
@@ -59,7 +61,9 @@ ALIASES = {"open you tube": "open youtube", "open can va": "open canva",
            "open fire fox": "open firefox", "search you tube": "search youtube",
            "ask code x": "ask codex", "ask code": "ask codex",
            "switch windows": "switch window", "open file manager": "open files",
-           "open editor": "open text editor", "stop sharing": "stop",
+           "open editor": "open text editor",
+           "open brave browser": "open brave", "open face book": "open facebook",
+           "open chess dot com": "open chess", "stop sharing": "stop",
            "stop listening": "stop", "pause listening": "pause", "wait": "pause", "hold on": "pause"}
 COMMANDS = {*SHORTCUTS, *SCROLL, "again", "a little more", *SEARCH, "ask codex", "stop", "pause",
             "confirm", "cancel", "show commands",
@@ -71,9 +75,23 @@ GRAMMAR = sorted({prefix + cmd for cmd in COMMANDS.union(ALIASES) if cmd != "ope
 def command(heard):
     text = " ".join(re.sub(r"[.,!?]", " ", heard.lower()).split())
     text = re.sub(r"^(?:hey )?(?:open ?)?sky(?:e)? ", "", text)
+    text = re.sub(r"^please | please$", "", text)
     text = re.sub(r"^open (?:the|my) ", "open ", text)
+    text = text.replace("open chess com", "open chess dot com")
     action = ALIASES.get(text, text)
     return action if action in COMMANDS else None
+
+
+def direct_request(heard):
+    """A closed set of browser requests can start Drive without a second utterance."""
+    text = " ".join(re.sub(r"[.,!?]", " ", heard.lower()).split())
+    text = re.sub(r"^(?:sky |please )+", "", text)
+    site = r"(?:youtube|you tube|y ?t|face ?book|chess (?:dot )?com|github)"
+    browser = r"(?:brave|firefox)(?: browser)?"
+    if re.fullmatch(rf"(?:open|launch) {browser} and (?:open|play|go to) {site}", text) or \
+            re.fullmatch(rf"(?:open|play|go to) {site} (?:in|on) {browser}", text):
+        return text.replace("chess dot com", "chess.com").replace("chess com", "chess.com")
+    return ""
 
 
 def replacement(heard, previous):
@@ -111,7 +129,10 @@ def microphones():
     return {row["name"]: row for row in json.loads(pulse("-f", "json", "list", "sources"))
             if not row["name"].endswith(".monitor")
             and row["properties"].get("device.class") != "monitor"
-            and row["properties"].get("media.class") != "Audio/Sink"}
+            and row["properties"].get("media.class") != "Audio/Sink"
+            and not any(port.get("name") == row.get("active_port")
+                        and port.get("availability") == "not available"
+                        for port in row.get("ports", []))}
 
 
 def check_device(device):
@@ -200,7 +221,8 @@ class Decoder:
         self.vad = SpeechDetector()
         self.model = vosk.Model(str(MODEL))
         self.vosk = vosk
-        self.whisper = Model(str(weights), language=language, n_threads=min(5, os.cpu_count() or 2),
+        self.english = language == "en"
+        self.whisper = Model(str(weights), language=language, no_timestamps=True, n_threads=min(5, os.cpu_count() or 2),
                              no_context=True, single_segment=True, max_tokens=96,
                              temperature_inc=0., print_progress=False, print_realtime=False,
                              redirect_whispercpp_logs_to=None)
@@ -224,20 +246,34 @@ class Decoder:
         import numpy as np
         if self.too_long or self.cancelled():
             return "[phrase too long]", 0
+        guess = None
+        heard = ""
         if not self.dictation:
             result = json.loads(self.rec.FinalResult())
-            text = result.get("text", "")
+            heard = result.get("text", "")
             # A restricted grammar may drop the rest of a longer task.
             # Only interruption commands can bypass full transcription.
-            if command(text) in ("pause", "stop"):
-                return text, 1.
+            guess = command(heard)
+            if guess in ("pause", "stop"):
+                return heard, 1.
         # Use the same bounded, in-memory utterance. Never write a recording.
         samples = np.frombuffer(self.audio, dtype="<i2").astype(np.float32)
         samples /= max(1000, float(np.max(np.abs(samples))) * 1.1)
-        segments = self.whisper.transcribe(samples, extract_probability=True,
+        # The confidence score should describe words, not timestamp tokens.
+        # Always reset the prompt on dictation. pywhispercpp retains overrides.
+        hint = ("Open Brave, YouTube, Facebook, FB, Chess.com. Open calculator. Scroll down."
+                if self.english and not self.dictation else "")
+        segments = self.whisper.transcribe(samples, extract_probability=True, initial_prompt=hint,
                                            abort_callback=self.cancelled)
         text = " ".join(segment.text.strip() for segment in segments)
         probability = min((segment.probability for segment in segments), default=0)
+        # A confirmation is never inferred from the restricted grammar alone.
+        if not self.dictation and command(text) == "confirm" and guess != "confirm":
+            return "[repeat confirm]", 0
+        # If Whisper missed the requested browser, offer the longer interpretation
+        # for review only. Never dispatch a shortcut from a truncated prefix.
+        if command(text) and direct_request(heard) and probability >= .55:
+            return direct_request(heard), min(probability, .64)
         return text or "[unclear speech]", probability
 
     def feed(self, data):
@@ -266,7 +302,10 @@ class Decoder:
                         self.rec.AcceptWaveform(frame if self.fed else bytes(self.audio))
                         self.fed = True
                         self.partial = json.loads(self.rec.PartialResult()).get("partial", "")
-            if self.speech >= 4 and self.quiet >= 24:
+                        # Only a protective interruption may use a partial transcript.
+                        if self.quiet >= 6 and command(self.partial) in ("stop", "pause"):
+                            return self.partial, 1.
+            if self.speech >= 4 and self.quiet >= 20:
                 return self.finalize()
         return None
 
@@ -371,6 +410,9 @@ class VoiceSession:
             self.request = None
             self.status("Request expired. Try again.")
             return
+        if self.request and text == "[repeat confirm]":
+            self.status("Please repeat “confirm” clearly, or say “cancel”.")
+            return
         if self.request and not self.request.text:
             if text.startswith("[") or len(text) > 300 or not text.isprintable():
                 self.request = None
@@ -384,9 +426,20 @@ class VoiceSession:
             self.request.expires = time.monotonic() + 20
             self.emit("preview", text)
             return
+        if not self.request and not action and re.match(
+                r"^(?:(?:hello|okay|thanks?|thank you(?: for watching)?|this is a test)[.!?]*$|"
+                r"(?:do not|don't|never|i am going to)\b)", text.strip(), re.I):
+            self.status("Listening for a command…")
+            return
         if (not self.request and not action and math.isfinite(confidence)
                 and confidence >= .55 and text.isprintable() and not text.startswith("[")
                 and 1 <= len(text.strip()) <= 500 and any(c.isalpha() for c in text)):
+            direct = direct_request(text)
+            if direct and self.transfer and confidence >= .65:
+                self.session.screenshot()
+                self.session.check(for_input=True)
+                self.confirmed_task = direct
+                return
             self.request = Request("desktop task", time.monotonic() + 20, text.strip())
             self.emit("task_preview", self.request.text)
             return
@@ -398,7 +451,7 @@ class VoiceSession:
                 return
         if not action or not math.isfinite(confidence) or confidence < .55:
             self.request = None
-            self.status(f"Heard “{text[:90]}”. Try “open calculator”.")
+            self.status(f"Heard “{text[:90]}”. Repeat your request closer to the microphone.")
             return
         if self.request:
             if action != "confirm":
@@ -437,9 +490,10 @@ class VoiceSession:
     def stream(self, decoder, device):
         source_id = check_device(device)
         check_at = time.monotonic() + 1
+        decoder.reset()
         meter_at = 0
         peak = 0
-        decoder.reset()
+        last_sound = time.monotonic()
         started = False
         with closing(listen(device, self.interrupted)) as blocks:
             for block in blocks:
@@ -463,7 +517,12 @@ class VoiceSession:
                 result = decoder.feed(block)
                 peak = max(peak, max(map(abs, memoryview(block).cast("h")), default=0))
                 if now >= meter_at:
-                    self.emit("meter", (min(1, math.sqrt(peak/16000)), decoder.partial))
+                    if peak >= 180:
+                        last_sound = now
+                    partial = decoder.partial
+                    if now - last_sound > 5:
+                        partial = "Very low input. Check the microphone or increase its volume."
+                    self.emit("meter", (min(1, math.sqrt(peak/16000)), partial))
                     meter_at = now + .12
                     peak = 0
                 if not result:

@@ -7,7 +7,7 @@ These steps target **Ubuntu 26.04 LTS with GNOME, Wayland and Python 3.14**. Use
 ```bash
 sudo apt update
 sudo apt install git curl pulseaudio-utils python3-venv python3-gi python3-pil \
-  gir1.2-gtk-4.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
+  gir1.2-gtk-4.0 gir1.2-ayatanaappindicator3-0.1 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
   gstreamer1.0-x gstreamer1.0-pipewire xdg-desktop-portal-gnome \
   libglib2.0-bin dbus-daemon libnotify-bin tesseract-ocr \
   tesseract-ocr-eng fonts-dejavu-core
@@ -76,6 +76,13 @@ The optional CLI is available through `./OpenSky --engine --help`. Some upstream
 
 This downloads and verifies the multilingual Whisper base model (about 141 MiB). Click the microphone, choose Bengali, Hindi, Spanish, French, German, Portuguese, Italian, Arabic, Chinese, Japanese, Korean or Russian and start the microphone. Wait for **Mic on**, speak and review the text. It does not run until you submit it. English dictation uses the included English model. Local English commands continue to work without this download.
 
+## Try voice control
+
+1. Choose **Drive → Set up voice → English commands**. Pick your microphone, then **Desktop + microphone**. Leave the mouse and keyboard still.
+2. Wait for **Listening…** in the top bar. Say **open calculator**. The built-in shortcut should run without a wake word.
+3. Try **open Brave and play YouTube**. For a custom request, wait for the preview and say **confirm** or **cancel** within 20 seconds. Review the transcript carefully. Audio from nearby people or speakers can trigger commands.
+4. To change direction, say **actually, open Facebook**. Wait for **Confirm switch** and say **confirm**. Say **stop** to end control.
+
 ## Remembering permissions
 
 After the first approval, the GTK app reuses the Drive connection and requests a replacement token from Ubuntu each time it reconnects. It never retries a declined dialog automatically. The standalone MCP server and connection checker keep their original, temporary behavior.
@@ -92,6 +99,8 @@ After the first approval, the GTK app reuses the Drive connection and requests a
 | Desktop approval unavailable | Close any older OpenSky window. Launch the updated GTK app, choose a desktop mode and approve Ubuntu’s screen picker. A declined request does not run. |
 | No screen picker | Check that you are in a GNOME Wayland desktop session. Run `./OpenSky --check`. Run `.venv/bin/python -I check_connection.py` to request a temporary screen connection, report its size and close it without sending input. |
 | Microphone unavailable | Check Ubuntu Settings → Sound, unmute the desired input and refresh the device list. Use Desktop only if you prefer text. |
+| Very low input or wrong microphone | Select the digital microphone or headset in OpenSky and check the level in Ubuntu Settings → Sound. Playback monitors and unplugged ports are excluded. |
+| No blue icon | Install the AppIndicator package from step 1. Enable Ubuntu AppIndicators in Extensions and restart OpenSky. Other desktops may show only the icon. |
 | Voice works but an AI task fails | Check `codex login status` and your connection. Confirm the transcript before the timeout. |
 | OpenSky pauses immediately | Let go of the mouse and keyboard after accepting the dialog. Select Resume when ready. |
 | Existing command or shortcut conflict | Check where `command -v opensky` points and review GNOME keyboard shortcuts. Update the original checkout instead of overwriting another installation. |
@@ -110,7 +119,8 @@ git pull --ff-only
 From the checkout, run these tests without opening your microphone or sharing your actual desktop.
 
 ```bash
-for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py test_engine.py test_permissions.py test_context.py; do
+# Optional: install flite to run synthesized speech tests too.
+for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py test_engine.py test_permissions.py test_context.py test_speech.py; do
   .venv/bin/python -I "$suite" || break
 done
 ```

@@ -5,6 +5,7 @@ cannot request a new portal session, extend a grant or resume after takeover.
 """
 from contextlib import contextmanager
 import json
+import re
 import socket
 import socketserver
 import threading
@@ -32,6 +33,34 @@ def forward(path, name, args, kwargs):
             .model_validate(item) for item in data]
 
 
+RISK = re.compile(r"\b(?:send|submit|post|publish|pay|buy|purchase|order|transfer|delete|erase|discard|remove|empty trash)\b", re.I)
+
+
+def review_required(session, task, name, args, kwargs):
+    """Extra checks for common commit actions. OCR alone cannot prove an action is safe."""
+    if name == "desktop_key":
+        key = str(args[0] if args else kwargs.get("key", "")).casefold()
+        modifiers = args[1] if len(args) > 1 else kwargs.get("modifiers")
+        if key in ("delete", "del"):
+            return bool(modifiers or RISK.search(task))
+        if key in ("return", "enter", "kp_enter"):
+            return bool(modifiers or RISK.search(task))
+    if name == "desktop_pointer" and session.view and session.observer:
+        action = args[2] if len(args) > 2 else kwargs.get("action")
+        if action not in ("left", "double"):
+            return False
+        x = args[0] if args else kwargs["x"]
+        y = args[1] if len(args) > 1 else kwargs["y"]
+        width, height = session.view
+        for line in session.observer.lines:
+            left, top, right, bottom = line.bounds
+            if (left * width / 10000 - 10 <= x <= right * width / 10000 + 10
+                    and top * height / 10000 - 8 <= y <= bottom * height / 10000 + 8
+                    and RISK.match(line.text.strip())):
+                return True
+    return False
+
+
 @contextmanager
 def bridge(directory, session, job):
     import server
@@ -46,6 +75,10 @@ def bridge(directory, session, job):
                     raise PermissionError("Action unavailable.")
                 if server.current is not session or session.expired() or session.paused.is_set():
                     raise PermissionError("Desktop access ended or paused.")
+                if review_required(session, job.task, name, args, kwargs):
+                    job.review = "Paused before a sensitive action. Check the screen and finish it yourself."
+                    job.pause.set()
+                    raise PermissionError(job.review)
                 data = getattr(server, name)(*args, **kwargs)
                 if isinstance(data, list):
                     data = [part.model_dump(mode="json", exclude_none=True) for part in data]
@@ -58,6 +91,7 @@ def bridge(directory, session, job):
                 pass
 
     with socketserver.UnixStreamServer(str(path), Request) as host:
+        session.active_job = job
         server.current = session
         worker = threading.Thread(target=host.serve_forever, args=(.05,), daemon=True)
         worker.start()
@@ -70,5 +104,6 @@ def bridge(directory, session, job):
                 session.closed.set()
             host.shutdown()
             worker.join()
+            session.active_job = None
             server.current = None
             path.unlink(missing_ok=True)
