@@ -29,9 +29,6 @@ class VoiceJob(Job):
             if not self.pending:
                 self.emit(kind, value)
             return
-        if kind in ("confirm", "confirm_expired"):  # Fast Drive's questions; never swallow them
-            self.emit(kind, value)
-            return
         if kind in ("target", "draw"):  # the overlay's companion and Guide drawings
             if not self.pending:
                 self.emit(kind, value)
@@ -104,10 +101,9 @@ class VoiceJob(Job):
                         return
                     check_at = now + 1
                 if self.pending and self.finished.is_set() and not self.ready.is_set():
-                    decoder.reset()
-                    self.deadline = now + 20
                     self.ready.set()
-                    self.emit("switch", self.pending)
+                    self.confirmed = True       # asking for another task is the permission to switch
+                    return
                 result = decoder.feed(block)
                 if result:
                     self.handle(*result)

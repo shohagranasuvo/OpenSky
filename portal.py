@@ -290,6 +290,8 @@ class Session:
 
     def expired(self):
         now = time.monotonic()
+        if self.active_job is not None:     # a running task has no time limit; both clocks restart after it
+            self.started = self.last = now
         return self.closed.is_set() or now - self.last >= MAX_IDLE or now - self.started >= MAX_AGE
 
     def check(self, for_input=False):

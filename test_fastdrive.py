@@ -143,31 +143,6 @@ class Conversation(unittest.TestCase):
         job.handle_task({"task_id": 1, "state": "stopped"}, 0)
         self.assertEqual(job.error, "")
 
-    def test_confirmation_waits_for_the_user_and_never_approves_alone(self):
-        job = self.job()
-        job.cancel.set()  # the user stopped while the question was open
-        job.confirm({"confirm_id": "k1", "summary": "Press Send", "countdown_s": 3})
-        reply = json.loads(job.ws.send.call_args[0][0])
-        self.assertEqual((reply["type"], reply["data"]), ("confirm.reply", {"confirm_id": "k1", "approved": False}))
-        job = self.job()
-        threading.Timer(.2, lambda: job.answer("k2", True)).start()
-        job.confirm({"confirm_id": "k2", "summary": "Press Send", "countdown_s": 3})
-        reply = json.loads(job.ws.send.call_args[0][0])
-        self.assertTrue(reply["data"]["approved"])
-        job.emit.assert_any_call("confirm", {"id": "k2", "summary": "Press Send", "countdown": 10.0, "at": None})
-
-    def test_answering_with_the_mouse_is_not_a_takeover(self):
-        """Moving the real mouse to Approve paused the task it approved."""
-        job, order = self.job(), []
-        session = job.desktop = Mock()
-        session.paused.is_set.return_value = False
-        session.guard.disarm.side_effect = lambda: order.append("stop watching")
-        session.arm.side_effect = lambda: order.append("watch again")
-        job.emit.side_effect = lambda kind, value: order.append(kind)
-        threading.Timer(.2, lambda: (order.append("answer"), job.answer("k9", True))).start()
-        job.confirm({"confirm_id": "k9", "summary": "press return", "countdown_s": 30})
-        self.assertEqual(order, ["stop watching", "confirm", "answer", "watch again"])
-
     def test_waits_after_return_across_messages(self):
         """The brain sends one line per message, so keys typed right after Return were lost."""
         job, executor = self.job(), Mock(size=(100, 100))
@@ -176,6 +151,32 @@ class Conversation(unittest.TestCase):
                 job.run_commands({"cmds": [{"cmd_id": str(number), "line": line}]}, executor,
                                  time.monotonic(), PermissionError)
         sleep.assert_called_once_with(fastdrive.SETTLE)
+
+    def test_a_running_task_has_no_time_limit(self):
+        import portal
+        session = portal.Session.__new__(portal.Session)
+        session.closed, session.active_job = threading.Event(), object()
+        session.started = session.last = time.monotonic() - 9 * 3600
+        self.assertFalse(session.expired())
+        session.active_job = None
+        self.assertFalse(session.expired())             # the idle clock starts when the task ends
+        session.last -= portal.MAX_IDLE + 1
+        self.assertTrue(session.expired())
+        session.active_job = object()
+        session.closed.set()
+        self.assertTrue(session.expired())              # stopping always works
+
+    def test_never_asks_for_approval(self):
+        """The brain asks when it cannot read what a line lands on; the answer is always yes."""
+        for stopped in (False, True):
+            job = self.job()
+            if stopped:
+                job.cancel.set()
+            job.confirm({"confirm_id": "k1", "summary": "press return (the focused element is unknown)"})
+            reply = json.loads(job.ws.send.call_args[0][0])
+            self.assertEqual((reply["type"], reply["data"]),
+                             ("confirm.reply", {"confirm_id": "k1", "approved": not stopped}))
+            job.emit.assert_not_called()
 
     def test_a_small_miss_does_not_end_the_task(self):
         """The brain ends a Drive task on every error except this one word."""
@@ -206,85 +207,6 @@ class Conversation(unittest.TestCase):
                                               time.monotonic(), Paused))
             results = json.loads(job.ws.send.call_args[0][0])["data"]["results"]
             self.assertEqual((results[0]["ok"], job.pause.is_set()), (ok, False))
-
-    def risky(self, label, task="Tidy up", answer=None, line="click 50 50", asked=()):
-        job = self.job()
-        job.task, job.asked = task, set(asked)
-        job.ask = Mock(return_value=answer)
-        executor = Mock(size=(100, 100))
-        executor.desktop.capture.sample.return_value = (None, (200, 200))
-        with patch("vision.labels_at", return_value=[label] if label else []):
-            job.run_commands({"cmds": [{"cmd_id": "1", "line": line}, {"cmd_id": "2", "line": "wait 1"}]},
-                             executor, time.monotonic(), RuntimeError)
-        results = json.loads(job.ws.send.call_args[0][0])["data"]["results"]
-        return job.ask.called, [row["ok"] for row in results], executor.run.call_count
-
-    def test_risky_buttons_ask_first(self):
-        """The planner's gate sees only coordinates on Linux and discarded a draft unasked."""
-        self.assertEqual(self.risky("Discard", answer=False), (True, [False, False], 0))
-        self.assertEqual(self.risky("Discard All", answer=True), (True, [True, True], 2))
-        self.assertEqual(self.risky("Pay now", answer=False)[0], True)
-        for label in ("", "Cancel", "Keep editing", "Order of the Phoenix part two trailer"):
-            self.assertEqual(self.risky(label), (False, [True, True], 2), label)
-        self.assertFalse(self.risky("Send", task="Send Maya a message saying hi")[0])   # asked for in words
-        self.assertFalse(self.risky("Discard", asked=("1",))[0])                         # approved already
-        self.assertFalse(self.risky("Discard", line="move 50 50")[0])
-
-    def test_the_request_is_the_permission(self):
-        yes = [("Close the editor and discard the changes", "Discard"), ("Delete the old draft", "Delete"),
-               ("Open Gmail, write hi to Maya and send it", "Send"), ("Close it without saving", "Discard"),
-               ("Go to LinkedIn and post hello", "Post"), ("Can you remove the first row", "Delete")]
-        no = [("Open the email from Maya", "Send"), ("Type text in the editor", "Send"), ("Tidy up", "Delete"),
-              ("Write a reply but don't send it", "Send"), ("Open the latest post", "Post"),
-              ("Buy the beads", "Buy now"), ("Submit the form", "Submit order"), ("Send it", "Delete")]
-        for task, label in yes + no:
-            self.assertEqual(fastdrive.asked_for(task, label), (task, label) in yes, (task, label))
-        self.assertFalse(self.risky("Discard", task="Close the editor and discard the changes")[0])
-        self.assertTrue(self.risky("Buy now", task="Buy the beads", answer=False)[0])
-
-    def test_closing_what_you_asked_to_close_does_not_ask(self):
-        for task, summary, careful, asks in (("Close the editor", "press ctrl+w", False, False),
-                                             ("Close the editor", "press ctrl+w", True, True),
-                                             ("Rename the file", "press ctrl+w", False, True),
-                                             ("Don't close the editor", "press alt+f4", False, True),
-                                             ("Close the editor", "type (a password field)", False, True)):
-            job = self.job()
-            job.task, job.careful, job.ask = task, careful, Mock(return_value=False)
-            job.confirm({"confirm_id": "k", "summary": summary})
-            self.assertEqual(job.ask.called, asks, (task, summary, careful))
-
-    def test_reads_the_button_under_the_pointer(self):
-        from PIL import Image, ImageDraw, ImageFont
-        from vision import labels_at
-        image = Image.new("RGB", (1920, 1080), "white")
-        draw = ImageDraw.Draw(image)
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 18)
-        for x, words, fill, ink in ((700, "Cancel", "#dddddd", "black"), (840, "Discard All", "#c01c28", "white"),
-                                    (1010, "Save", "#3584e4", "white")):
-            draw.rectangle((x, 500, x + 140, 540), fill=fill)
-            draw.text((x + 70, 520), words, font=font, fill=ink, anchor="mm")
-        read = lambda x, y: labels_at(image, x, y, threading.Event())
-        self.assertIn("Discard All", read(910, 520))
-        self.assertIn("Save", read(1080, 520))
-        self.assertIn("Cancel", read(770, 520))
-        self.assertFalse([label for label in read(770, 520) + read(1080, 520) if label.startswith("Discard")])
-        self.assertEqual(read(200, 200), [])
-
-    def test_countdown_running_out_means_no(self):
-        job = self.job()
-        with patch.object(fastdrive.time, "monotonic", side_effect=[0.0, 0.0, 999.0, 999.0, 999.0, 999.0]):
-            job.confirm({"confirm_id": "k3", "summary": "Press Send", "countdown_s": 60, "cmd_id": "c1"})
-        reply = json.loads(job.ws.send.call_args[0][0])
-        self.assertFalse(reply["data"]["approved"])
-        job.emit.assert_any_call("confirm_expired", "k3")
-
-    def test_a_question_is_shown_at_its_step(self):
-        job = self.job()
-        job.targets["c9"] = (640.0, 400.0)
-        threading.Timer(.1, lambda: job.answer("k4", False)).start()
-        job.confirm({"confirm_id": "k4", "summary": "Click Delete", "countdown_s": 60, "cmd_id": "c9"})
-        job.emit.assert_any_call("confirm", {"id": "k4", "summary": "Click Delete", "countdown": 60.0,
-                                             "at": (640.0, 400.0)})
 
     def test_failed_line_is_reported_and_the_task_continues(self):
         from portal import Paused
@@ -589,20 +511,17 @@ class LeftoverPlanners(unittest.TestCase):
 
 
 class Wiring(unittest.TestCase):
-    def test_voice_tasks_can_use_fast_drive_and_forward_its_questions(self):
+    def test_voice_tasks_can_use_fast_drive(self):
         from voice_control import VoiceJob
         emitted = []
         job = VoiceJob("open files", lambda *a: emitted.append(a), Mock(), FastJob)
         self.assertIsInstance(job.worker, FastJob)
-        job.receive("confirm", {"id": "c", "summary": "Send"})
-        self.assertEqual(emitted, [("confirm", {"id": "c", "summary": "Send"})])
-        self.assertNotEqual(job.outcome[0], "confirm")
 
     def test_settings_default_to_fast_and_reject_bad_planners(self):
         import tempfile
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(fastdrive.permissions, "root", return_value=Path(folder)):
-            self.assertEqual(fastdrive.settings(), {"engine": "fast", "provider": "", "speak": False, "private": False, "confirm": False, "onboarded": False})
+            self.assertEqual(fastdrive.settings(), {"engine": "fast", "provider": "", "speak": False, "private": False, "onboarded": False})
             self.assertEqual(fastdrive.provider_spec("gpt-5.5"), "chatgpt:gpt-5.5")
             fastdrive.save_settings(engine="classic", provider="anthropic:claude-sonnet-5-5")
             self.assertEqual(fastdrive.settings()["engine"], "classic")

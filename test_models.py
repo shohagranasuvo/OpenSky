@@ -125,13 +125,6 @@ class Sequence(unittest.TestCase):
         self.assertEqual(self.session.events[-1][0], "NotifyKeyboardKeysym")
         self.assertEqual(job.plan, ("Focus", "Type"))
 
-    def test_review_covers_each_step(self):
-        steps = [{"action": "type", "text": "hello"}, {"action": "key", "key": "Return"}]
-        self.assertTrue(access.review_required(self.session, "delete the old files", "desktop_sequence", [steps], {}))
-        self.assertFalse(access.review_required(self.session, "type hello", "desktop_sequence", [steps], {}))
-        self.assertIn("desktop_sequence", access.ACTIONS)
-
-
 class Control(unittest.TestCase):
     def setUp(self):
         import elements
@@ -176,14 +169,6 @@ class Control(unittest.TestCase):
             with self.assertRaises(Exception):
                 server.desktop_control("e1", "Send", show_result=False)
             press.assert_not_called()
-
-    def test_risky_control_needs_explicit_request(self):
-        self.assertTrue(access.review_required(self.session, "write a reply to Maya", "desktop_control", ["e1"], {}))
-        self.assertFalse(access.review_required(self.session, "Send Maya a message saying hi",
-                                                "desktop_control", ["e1"], {}))
-        steps = [{"action": "control", "element": "e1", "name": "Send"}]
-        self.assertTrue(access.review_required(self.session, "draft a note", "desktop_sequence", [steps], {}))
-
 
 class FirstView(unittest.TestCase):
     def test_screenshot_attached_before_flags(self):

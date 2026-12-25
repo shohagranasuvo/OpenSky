@@ -5,7 +5,6 @@ cannot request a new portal session, extend a grant or resume after takeover.
 """
 from contextlib import contextmanager
 import json
-import re
 import socket
 import socketserver
 import threading
@@ -35,84 +34,6 @@ def forward(path, name, args, kwargs):
             .model_validate(item) for item in data]
 
 
-RISK = re.compile(r"\b(?:send|submit|post|publish|pay|buy|purchase|order|transfer|delete|erase|discard|remove|empty trash)\b", re.I)
-
-
-def requested_action(task):
-    """Allow only a direct imperative, never a verb inside quoted or draft content."""
-    if re.search(r"\b(?:not|never|don't|don’t|without|except|unless|wait|preview|draft only)\b", task, re.I):
-        return None
-    if re.search(r"[$€£৳]|\b(?:money|payment|transfer|cash|dollars?|taka|usd|bdt|pay|purchase|buy|delete|erase)\b", task, re.I):
-        return None
-    match = re.match(
-        r"^\s*(?:(?:can|could|would) you )?(?:please[, ]+)?"
-        r"(?:click (?:the )?)?(send|message|text|email|reply|submit|post|publish)\b",
-        task, re.I)
-    if not match:
-        return None
-    verb = match[1].lower()
-    return "send" if verb in ("message", "text", "email", "reply") else verb
-
-
-def review_required(session, task, name, args, kwargs):
-    """Extra checks for common commit actions. OCR alone cannot prove an action is safe."""
-    return bool(review_reason(session, task, name, args, kwargs))
-
-
-def review_reason(session, task, name, args, kwargs):
-    """Public description of a sensitive action that needs the user's approval, or ""."""
-    if name == "desktop_control":
-        import elements
-        number = args[0] if args else kwargs.get("element")
-        label = elements.name_of(number).strip()
-        if RISK.match(label) and label.casefold() != (requested_action(task) or ""):
-            return f"Press “{label[:40]}”"
-        return ""
-    if name == "desktop_sequence":
-        steps = args[0] if args else kwargs.get("steps") or []
-        for step in steps if isinstance(steps, list) else []:
-            action = step.get("action") if isinstance(step, dict) else None
-            if action == "key":
-                sub = ("desktop_key", [step.get("key", ""), step.get("modifiers")], {})
-            elif action == "control":
-                sub = ("desktop_control", [step.get("element")], {})
-            elif action in ("click", "double", "right"):
-                sub = ("desktop_pointer", [step.get("x"), step.get("y"),
-                                           "left" if action == "click" else action], {})
-            else:
-                continue
-            reason = review_reason(session, task, *sub)
-            if reason:
-                return reason
-        return ""
-    if name == "desktop_key":
-        key = str(args[0] if args else kwargs.get("key", "")).casefold()
-        modifiers = args[1] if len(args) > 1 else kwargs.get("modifiers")
-        combo = "+".join([*(str(m).capitalize() for m in modifiers or []), key.capitalize()])
-        if key in ("delete", "del"):
-            return f"Press {combo}" if modifiers or RISK.search(task) else ""
-        if key in ("return", "enter", "kp_enter"):
-            if requested_action(task) and (not modifiers or list(modifiers) == ["ctrl"]):
-                return ""
-            return f"Press {combo} to confirm" if modifiers or RISK.search(task) else ""
-    if name == "desktop_pointer" and session.view and session.observer:
-        action = args[2] if len(args) > 2 else kwargs.get("action")
-        if action not in ("left", "click", "double"):
-            return ""
-        x = args[0] if args else kwargs["x"]
-        y = args[1] if len(args) > 1 else kwargs["y"]
-        width, height = session.view
-        for line in session.observer.lines:
-            left, top, right, bottom = line.bounds
-            if (left * width / 10000 - 10 <= x <= right * width / 10000 + 10
-                    and top * height / 10000 - 8 <= y <= bottom * height / 10000 + 8
-                    and RISK.match(line.text.strip())):
-                if action != "double" and line.text.strip().casefold() == requested_action(task):
-                    continue
-                return f"Click “{line.text.strip()[:40]}”"
-    return ""
-
-
 @contextmanager
 def bridge(directory, session, job):
     import server
@@ -127,14 +48,6 @@ def bridge(directory, session, job):
                     raise PermissionError("Action unavailable.")
                 if server.current is not session or session.expired() or session.paused.is_set():
                     raise PermissionError("Desktop access ended or paused.")
-                reason = review_reason(session, job.task, name, args, kwargs)
-                if reason and getattr(job, "approved", 0) > 0:
-                    job.approved -= 1  # the user approved one sensitive action for this run
-                elif reason:
-                    job.review_action = reason
-                    job.review = "Paused before a sensitive action. Check the screen and finish it yourself."
-                    job.pause.set()
-                    raise PermissionError(job.review)
                 sending = name in INPUT
                 if sending:
                     job.input_failed = True

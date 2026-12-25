@@ -76,13 +76,17 @@ class Switch(unittest.TestCase):
         self.assertEqual(self.events[0][0], "follow")
         self.assertEqual(self.events[-1][0], "replace")
 
-    def test_cancel(self):
-        self.simulate("cancel")
-        self.assertEqual(self.events[-1][0], "paused")
+    def test_switching_asks_nothing(self):
+        self.simulate("")
+        self.assertEqual(self.events[-1][0], "replace")
+        self.assertNotIn("switch", [event[0] for event in self.events])
 
-    def test_stop(self):
-        self.simulate("stop")
-        self.assertEqual(self.events[-1][0], "stopped")
+    def test_cancel_and_stop_while_switching(self):
+        self.job.handle("FB", 1)
+        self.job.handle("cancel", 1)
+        self.assertTrue(self.job.pause.is_set())
+        self.assertFalse(self.job.cancel.is_set())
+        self.job.handle("stop", 1)
 
     def test_end_of_grace(self):
         self.job.receive("finished", "Done")

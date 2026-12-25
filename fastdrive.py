@@ -37,6 +37,7 @@ OWNER_APP = b"freefall owner app\n"
 OWNER_BRAIN = b"freefall owner brain\n"
 FRAME_WIDTH = 1280                  # Freefall's advice for slower models on Linux (public #1225)
 FRAME_POLL = .12                    # seconds between looks at the PipeWire stream
+NO_LIMIT = 30_000_000               # seconds (about a year) and rounds for one task
 HEARTBEAT = 1.0                     # resend the same frame at least this often
 SCROLL_PX_PER_STEP = 60             # one wheel notch, in screenshot pixels
 SETTLE = .12                        # after a line that changes the UI, before the next line runs
@@ -59,7 +60,6 @@ def settings():
     return {"engine": engine, "provider": provider,
             "speak": data.get("speak") is True,          # spoken replies, off by default
             "private": data.get("private") is True,      # Private mode: one app only
-            "confirm": data.get("confirm") is True,      # ask before ordinary steps, off by default
             "onboarded": data.get("onboarded") is True}
 
 
@@ -67,10 +67,10 @@ def save_settings(**changes):
     data = settings()
     if "engine" in changes and changes["engine"] not in ("fast", "classic"):
         raise ValueError("Unknown Drive engine.")
-    for flag in ("speak", "onboarded", "private", "confirm"):
+    for flag in ("speak", "onboarded", "private"):
         if flag in changes and not isinstance(changes[flag], bool):
             raise ValueError(f"{flag} must be true or false.")
-    unknown = set(changes) - {"engine", "provider", "speak", "onboarded", "private", "confirm"}
+    unknown = set(changes) - {"engine", "provider", "speak", "onboarded", "private"}
     if unknown:
         raise ValueError("Unknown setting: " + ", ".join(sorted(unknown)))
     if changes.get("provider") and not SPEC.fullmatch(changes["provider"]):
@@ -357,7 +357,10 @@ class Brain:
                 # not block, or be blocked by, the user's own running OpenSky.
                 env["HOME"] = home
             env.update(keys, FREEFALL_OWNER_TOKEN=token, FREEFALL_OWNER_BRAIN=url, PYTHONUNBUFFERED="1",
-                       FREEFALL_DATA_DIR=str(notes_dir()))
+                       FREEFALL_DATA_DIR=str(notes_dir()),
+                       # Freefall ends a task after 2 minutes or 10 rounds. Long tasks need more:
+                       # its repeat guard, Stop and Ctrl+Alt+X end one that goes nowhere.
+                       FREEFALL_MAX_SECONDS=str(NO_LIMIT), FREEFALL_MAX_TURNS=str(NO_LIMIT))
             if provider.startswith("chatgpt:") and not env.get("FREEFALL_CODEX_BIN") and (codex := codex_binary()):
                 env["FREEFALL_CODEX_BIN"] = codex
             state = permissions.private_dir(permissions.root())
@@ -702,27 +705,6 @@ class Frames:
 # The one refusal the brain does not end a Drive task for: it waits for a new frame and plans
 # again. Anything else, even an app name it got slightly wrong, stops the whole task.
 LOOK_AGAIN = "stale_target"
-ANSWER_SECONDS = 25.0     # for OpenSky's own question; the brain waits 30 s for a step's result
-# Words in a request that already give permission for a button with that meaning. They count only
-# as an instruction ("then send it"), not as a thing ("open the email"). Paying is never in here.
-SAID = [("send|message|text|email|e-mail|reply", ""), ("submit|apply", ""), ("post|publish|share|tweet", ""),
-        ("delete|erase|remove|discard|clear|empty", "without saving|(?:do not|don['’]?t) save")]
-ORDER = (r"(?:^|[,.;:]|\b(?:and|then|to|please|now|also|just|you|or)\b)\s*(?:click|press)?\s*(?:the\s+)?"
-         r"(?:%s)\b")
-SAID = [(re.compile(rf"\b(?:{verbs})\b", re.I),
-         re.compile(ORDER % verbs + (rf"|\b(?:{phrases})\b" if phrases else ""), re.I)) for verbs, phrases in SAID]
-REFUSED = re.compile(r"\b(?:do not|don['’]?t|never|without|not)\s+(?!sav)[^,.;]*", re.I)
-PAYS = re.compile(r"\b(?:pay|payment|buy|purchase|order|transfer|checkout)\b", re.I)
-CLOSE_TASK = re.compile(r"(?:^|[,.;:]|\b(?:and|then|to|please|now|also|just|you)\b)\s*(?:close|quit|exit)\b", re.I)
-CLOSE_KEYS = re.compile(r"press (?:ctrl\+(?:shift\+)?[wq]|alt\+f4)(?: \(.*\))?$", re.I)
-
-
-def asked_for(task, label):
-    """The request itself tells OpenSky to do what this button does."""
-    said = REFUSED.sub(" ", task)
-    return not PAYS.search(label) and any(button.search(label) and order.search(said) for button, order in SAID)
-
-
 DRAW_VERBS = {"box", "highlight", "circle", "ellipse", "line", "arrow", "stroke", "step", "label", "card",
               "text", "pen", "marker", "erase", "answer", "clear", "point_at"}
 SCALED = ("x", "y", "w", "h", "r", "x1", "y1", "x2", "y2")
@@ -815,9 +797,6 @@ class FastJob(Job):
         self.brain = BRAIN
         self.earlier = ()             # the user's previous requests, for "it" and "there"
         self.mode = mode if mode in ("drive", "guide") else "drive"
-        self.answers, self.approvals = {}, {}
-        self.pending_confirm = None
-        self.asked = set()            # commands the user already approved through the planner's gate
         self.ws = None
         self.send_lock = threading.Lock()
         self.t0 = time.monotonic()
@@ -834,8 +813,6 @@ class FastJob(Job):
         self.lines = []               # (line, outcome) for diagnostics and history; no screen data
         self.clocks = {}              # cmd_id -> Freefall's six clocks (ms)
         self.cmd_index = {}           # cmd_id -> index in self.lines
-        self.prompts = 0
-        self.careful = settings()["confirm"]   # False: the request itself is the permission
         self.line_seconds = {}        # index in lines -> what each line took, including the planner's thinking
         self.line_mark = None
 
@@ -847,6 +824,13 @@ class FastJob(Job):
         with self.send_lock:
             self.ws.send(json.dumps(envelope))
 
+    def confirm(self, data):
+        """OpenSky never asks for approval: the request is the permission. The brain still sends
+        a question when it cannot read what a line lands on, which on Linux is most lines."""
+        confirm_id = data.get("confirm_id")
+        if isinstance(confirm_id, str):
+            self.send("confirm.reply", confirm_id=confirm_id, approved=not self.cancel.is_set())
+
     def send_frame(self, jpeg, size, captured):
         with self.send_lock:
             self.seq += 1
@@ -854,13 +838,6 @@ class FastJob(Job):
             self.ws.send(json.dumps({"type": "media.frame.meta", "id": "c_" + secrets.token_hex(8), "ts": self.now(),
                                      "data": {"seq": self.seq, "width": size[0], "height": size[1], "display": 1,
                                               "captured": max(0.0, min(captured - self.t0, self.now()))}}))
-
-    def answer(self, confirm_id, approved):
-        """Called from the UI thread with the user's choice for one confirmation."""
-        event = self.answers.get(confirm_id)
-        if event:
-            self.approvals[confirm_id] = approved is True
-            event.set()
 
     def execute(self, tmp):
         raise RuntimeError("Fast Drive needs desktop access.")
@@ -976,7 +953,7 @@ class FastJob(Job):
         with connect(url, max_size=32 * 1024 * 1024, open_timeout=8) as ws:
             self.ws = ws
             self.send("session.create", client="OpenSky/linux", platform="linux", mode=self.mode,
-                      modes=["dry-run", "drive", "guide"], drive_consent=True, confirmations=self.careful,
+                      modes=["dry-run", "drive", "guide"], drive_consent=True, confirmations=False,
                       capture="app" if self.target else "screen", input_backend="gnome-remote-desktop",
                       **({"target_app": self.target["app"]} if self.target else {}),
                       displays=[{"id": 1, "width_pt": logical[0], "height_pt": logical[1],
@@ -1161,14 +1138,6 @@ class FastJob(Job):
                 self.time_line(asked)
                 results.append({"cmd_id": cmd["cmd_id"], "ok": True, "at": self.now()})
                 continue
-            label = self.risky_click(executor, cmd)
-            if label and not self.ask("opensky-" + secrets.token_hex(8), f"click “{label}”", ANSWER_SECONDS,
-                                      at=self.targets.get(cmd.get("cmd_id"))):
-                self.lines[-1][1] = "not approved"
-                for rest in data.get("cmds", [])[len(results):]:
-                    results.append({"cmd_id": rest["cmd_id"], "ok": False, "at": self.now(),
-                                    "error": f"The user did not approve clicking {label}. Do not try it another way."})
-                break
             self.emit("action", ("started", "freefall_" + verb, {}))
             pressed = getattr(executor.desktop, "presses", 0)
             try:
@@ -1226,67 +1195,3 @@ class FastJob(Job):
         self.line_seconds[len(self.lines) - 1] = round(now - (self.line_mark or asked), 1)
         self.line_mark = now
 
-    def confirm(self, data):
-        """The brain asks before sending, deleting, paying or a password. Never approve by timeout."""
-        confirm_id = data.get("confirm_id")
-        if not isinstance(confirm_id, str):
-            return
-        try:
-            countdown = max(10.0, min(300.0, float(data.get("countdown_s") or 60)))
-        except (TypeError, ValueError):
-            countdown = 60.0
-        summary = str(data.get("summary", ""))[:200]
-        # The brain always asks before keys that close a window. "Close the editor" already said so.
-        said = not self.careful and CLOSE_KEYS.match(summary) and CLOSE_TASK.search(REFUSED.sub(" ", self.task))
-        approved = bool(said) and not self.cancel.is_set() or self.ask(
-            confirm_id, summary, countdown, self.targets.get(data.get("cmd_id")))
-        if approved and data.get("cmd_id"):
-            self.asked.add(data["cmd_id"])
-        self.send("confirm.reply", confirm_id=confirm_id, approved=approved)
-
-    def ask(self, confirm_id, summary, countdown=60.0, at=None):
-        """Show one approval and wait. Only a click on Approve returns True."""
-        event = self.answers[confirm_id] = threading.Event()
-        self.prompts += 1
-        self.pending_confirm = {"id": confirm_id, "summary": summary, "countdown": countdown, "at": at}
-        # Answering means using the mouse or keyboard. That is not a takeover: stop watching
-        # until there is an answer, or every approved step would pause its own task.
-        session = self.desktop
-        watching = bool(session is not None and session.guard and not session.paused.is_set())
-        if watching:
-            session.guard.disarm()
-        self.emit("confirm", self.pending_confirm)
-        limit = time.monotonic() + countdown  # the countdown the user sees; running out means no
-        while not event.wait(.1):
-            if self.cancel.is_set() or self.pause.is_set() or time.monotonic() > limit:
-                break
-        answered = event.is_set()
-        approved = self.approvals.pop(confirm_id, False) is True and not self.cancel.is_set()
-        self.answers.pop(confirm_id, None)
-        self.pending_confirm = None
-        if watching and not self.cancel.is_set() and not self.pause.is_set():
-            session.arm()
-        if not answered and not self.cancel.is_set() and not self.pause.is_set():
-            self.emit("confirm_expired", confirm_id)
-        return approved
-
-    def risky_click(self, executor, cmd):
-        """The label under a click that would send, delete, discard, pay…, or "". The planner's
-        own gate only sees coordinates on Linux, so OpenSky reads the button itself."""
-        from access import RISK, requested_action
-        from vision import labels_at
-        try:
-            verb, *args = tokens(cmd.get("line", ""))
-            if verb.lower() not in ("click", "double") or cmd.get("mode", "drive") != "drive" \
-                    or cmd.get("cmd_id") in self.asked or {"right", "middle"} & set(args[2:]):
-                return ""
-            sample, native = executor.desktop.capture.sample()
-            image = executor.desktop.capture.frame(sample, native)
-            x = float(args[0]) * native[0] / executor.size[0]
-            y = float(args[1]) * native[1] / executor.size[1]
-            labels = labels_at(image, x, y, self.cancel)
-        except (LineError, ValueError, IndexError, TypeError, OSError, RuntimeError):
-            return ""       # nothing readable: the planner's own gate still applies
-        return next((label[:40] for label in labels if len(label.split()) <= 4 and RISK.match(label)
-                     and label.casefold() != requested_action(self.task)
-                     and (self.careful or not asked_for(self.task, label))), "")

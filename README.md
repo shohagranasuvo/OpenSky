@@ -29,7 +29,6 @@ Change it under **Drive engine** (Fast or Classic). **API keys…** sets the pla
 On the Fast engine the overlay follows Freefall's design:
 
 - An orange pointer flies to where the next click or keystroke lands, then fades.
-- A sensitive step asks right there, in a small pill with a countdown, **Skip** and **Now**. No answer in time means no.
 - **Guide** draws on top of your screen instead of acting: boxes, arrows, numbered steps, a pointer with a label and an answer card. It never clicks or types. The drawings fade after a few seconds and never take a click.
 - Hold **Super+Alt+Space** in any app, speak, and let go to send.
 - Click the capsule for the panel: an ask field, a **Drive / Guide** switch, the current task and recent steps.
@@ -100,7 +99,7 @@ On Ubuntu GNOME, look for the blue OpenSky icon on the right of the top bar. It 
 
 Drive checks the shared screen and sends each requested desktop operation through the local input controls. It watches for screen changes and physical takeover. Online interruptions take effect after transcription. Only a complete phrase can start one.
 
-Your request is the permission: Drive carries out its steps, including sending or deleting when you asked for that, without another question. It still asks before passwords and payments, and before a Delete, Discard or Send button your request did not mention. OpenSky reads the button on this computer, so it can miss an icon without text: stay near the screen for anything you cannot undo. To be asked before steps such as pressing Enter, turn that on in **Settings → Privacy**. Start with a direct command such as **Send Maya a message saying I am outside**. Use **Draft** to leave it unsent. Hands-free mode cannot verify who is speaking, so nearby voices may trigger sends. Local checks can still pause indirect requests. Purchases, transfers and destructive actions require manual completion. Text recognition can miss buttons or misread labels. Review important actions yourself.
+Your request is the permission. Drive never stops to ask for approval, **including for sending, deleting, buying and passwords**, so say what it must not do and press **Ctrl+Alt+X** to stop it. Start with a direct command such as **Send Maya a message saying I am outside**. Use **Draft** to leave it unsent. Hands-free mode cannot verify who is speaking, so nearby voices may trigger sends.
 
 ## Which mode should I choose?
 
@@ -142,7 +141,7 @@ A small capsule at the top center of the screen shows what OpenSky is doing, eve
 
 - **While you speak**, it shows a waveform from your real microphone level and, with push-to-talk English commands, your words as they are recognized.
 - **While a task runs**, it shows the current step, such as **Pressing “Save”…** or **Reading the current screen…**. Typed text, passwords, tokens and long numbers are never shown.
-- **When OpenSky needs you**, the panel opens with **Approve**, **Reject** and **Cancel**. Nothing is approved automatically. **Approve** allows exactly the one action shown. **Reject** keeps the task paused. **Cancel** stops it.
+- OpenSky does not ask before a step. The panel asks only about things outside a task, such as who may receive your screen in Guide, Dry Run and Background.
 - **Click the capsule** to open the panel: task, latest step, recent activity, the reply, a field for a new instruction (it replaces the running task), and mic, pause, resume, **Stop now** and collapse buttons. Results stay for a few seconds, then it returns to **Ready** unless you opened the panel yourself.
 
 | Shortcut | Action |
@@ -171,7 +170,7 @@ Set `OPENSKY_OVERLAY=off` to turn the overlay off, or `OPENSKY_OVERLAY=window` t
 - **Stop** cancels the current run. It cannot undo actions already taken.
 - **Change by text** in Drive. Pause, type in **Type a different task…** and press Enter or choose **Change task**. The old task stays stopped and the microphone stays off. In Guide, Dry Run and Background, use **Stop** before submitting another request.
 - With **Quick voice** or **English commands**, ask for another site while listening. A new launch leaves existing tabs and playback alone. An explicitly named browser takes precedence.
-- During a local English Drive task, say **actually, open my Downloads folder** to redirect it. After it finishes, you have 15 seconds to say **now find the newest PDF**. Wait for the preview and say **confirm**. Each change needs fresh confirmation. Choose **Finish listening** to end it early. Text tasks leave the microphone off.
+- During a local English Drive task, say **actually, open my Downloads folder** to redirect it. After it finishes, you have 15 seconds to say **now find the newest PDF**. The switch happens at once. Choose **Finish listening** to end it early. Text tasks leave the microphone off.
 
 ## What can I say in local English mode?
 
@@ -190,7 +189,7 @@ Quick voice supports app and site launches, pause and stop. Use **Desktop + micr
 
 ## Permissions and privacy
 
-**Approve Drive once.** Choose one screen and allow keyboard and pointer control in Ubuntu. After a successful or paused task, OpenSky keeps the connection open while the sharing indicator is visible. The previous task's input channel, activity watcher and text recognition stop. Starting another task requires a new screen check. The connection ends after 5 idle minutes or 30 minutes total, or when you end sharing, change modes, lock the desktop or exit.
+**Approve Drive once.** Choose one screen and allow keyboard and pointer control in Ubuntu. After a successful or paused task, OpenSky keeps the connection open while the sharing indicator is visible. The previous task's input channel, activity watcher and text recognition stop. Starting another task requires a new screen check. A running task has no time limit; between tasks the connection ends after 5 idle minutes.
 
 **End sharing** and **Ctrl+Alt+X** stop current access. For a different monitor or a clean start, use the settings icon → **Sharing permissions** → **Forget permissions**. This closes idle sharing and deletes saved OpenSky grants, including Freefall recipient choices. It does not change unrelated system permissions.
 

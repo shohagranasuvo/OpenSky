@@ -48,7 +48,18 @@ def shot(session, name):
 APP = "gnome-shell"  # accessibility app that hosts the overlay
 
 
-def shell_items():
+def shell_items(*args, **kwargs):
+    """Items on screen. The panel changes while it is read, so an item can vanish: read again."""
+    from gi.repository import GLib
+    for _ in range(5):
+        try:
+            return list(read_items(*args, **kwargs))
+        except GLib.Error:
+            time.sleep(.2)
+    return []
+
+
+def read_items():
     """Visible overlay widgets via accessibility: [(role, name, (x, y))]."""
     import gi
     gi.require_version("Atspi", "2.0")

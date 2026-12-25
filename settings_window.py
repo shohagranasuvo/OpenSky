@@ -771,16 +771,6 @@ class Settings:
                          "on top of it, is blacked out before a frame leaves this computer. Clicks land "
                          "only inside it, keys go to it only while it is in front, and no other app or "
                          "folder is opened. Needs the activity overlay (it knows where windows are)."))
-        page.append(text("Permission", "heading"))
-        row = Gtk.Box(spacing=12)
-        row.append(text("Ask before steps such as pressing Enter or sending", wrap=False))
-        careful = Gtk.Switch(halign=Gtk.Align.END, hexpand=True, valign=Gtk.Align.CENTER)
-        careful.set_active(fastdrive.settings()["confirm"])
-        careful.connect("notify::active", lambda switch, _p: fastdrive.save_settings(confirm=switch.get_active()))
-        row.append(careful)
-        page.append(row)
-        page.append(text("Off: your request is the permission. OpenSky still asks before passwords and "
-                         "payments, and before a Delete, Discard or Send button your request did not mention."))
         page.append(text("What leaves this computer", "heading"))
         for line in (
                 "• Fast Drive and Guide: changed frames of the screen you shared, your request and the "
@@ -789,7 +779,7 @@ class Settings:
                 "• Keys stay in your login keyring and go only to the local planner process.",
                 "• The planner listens on 127.0.0.1 only and serves only this OpenSky, proven by a "
                 "secret made for each run.",
-                "• Passwords and payments always ask first. No answer means no.",
+                "• Your request is the permission: OpenSky does not ask before a step. Stop with Ctrl+Alt+X.",
                 "• Spoken replies are made on this computer.",
                 "• History keeps your requests, results, timings and the steps run (typed text only as "
                 "its length) on this computer. Never screenshots."):

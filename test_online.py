@@ -299,7 +299,7 @@ class HandsFree(unittest.TestCase):
         self.run = continuous.ContinuousVoice("mic", online.TRANSLATE, Mock(), lambda: True)
         self.run.source = 7
         self.panel = Mock(online_request=self.run, job=None, requesting=None, closing=False,
-                          memory=Conversation(), recent=[], queued_instruction=None, approve_next=None)
+                          memory=Conversation(), recent=[], queued_instruction=None)
         self.panel.memory.continuous = True
         self.panel.interrupt_voice = lambda *args: Panel.interrupt_voice(self.panel, *args)
         self.panel.last_progress = Panel.last_progress
@@ -591,15 +591,6 @@ class HandsFree(unittest.TestCase):
             self.run.pending.append((time.monotonic(), "Continue your work."))
             Panel.dispatch_next(self.panel, self.run)
             self.panel.start_job.assert_called_once_with("Find a PDF", ["Opened Files"])
-
-    def test_review_stops_listener(self):
-        from background import Job
-        from voice_window import Panel
-        job = self.panel.job = Job("Check the page", Mock())
-        job.scope = ("drive",)
-        job.review = "Review required"
-        Panel.job_event(self.panel, job, "paused", job.review)
-        self.assertTrue(self.run.stop.is_set())
 
     def test_permission_denial_clears_queued_commands(self):
         from voice_window import Panel

@@ -141,7 +141,6 @@ class Panel:
         self.bar = None
         self.overlay = activity.Hub(app.get_dbus_connection(), self.overlay_command)
         self.queued_instruction = None
-        self.approve_next = None
         self.audio_model = ""
         self.selected_audio_model = selected_model("voice", "")
         self.selected_drive_model = selected_model("drive", DRIVE_MODEL)
@@ -385,10 +384,6 @@ class Panel:
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroll.set_child(self.log)
         self.activity.append(self.scroll)
-        self.approve_row = Gtk.Box(spacing=8, visible=False)
-        self.approve_row.append(button("Allow once", lambda: self.answer_here("approve"), "suggested-action"))
-        self.approve_row.append(button("Skip", lambda: self.answer_here("reject")))
-        self.activity.append(self.approve_row)
         controls = self.controls = Gtk.Box(spacing=8)
         self.pause_button = button("Pause", self.toggle_pause)
         self.stop_button = button("Stop", self.stop_job)
@@ -558,8 +553,6 @@ class Panel:
             speech_models.is_local(speech_models.effective(self.selected_audio_model)) else
             "Talk while it works. Your voice goes to OpenAI.")
         self.mic_button.set_css_classes(["talk", "on"] if mic == "listening" else ["talk"])
-        self.approve_row.set_visible(bool(pending) and pending["kind"] in ("confirm", "review", "switch"))
-        self.controls.set_visible(not self.approve_row.get_visible())
         self.sharing_row.set_visible(bool(self.grant))
         self.planner_link.set_label(self.planner_name())
 
@@ -648,14 +641,6 @@ class Panel:
         self.message.set_text(message)
         self.message.set_visible(bool(message))
         self.live_area.set_visible(True)
-
-    def answer_here(self, action):
-        pending = self.overlay.pending()
-        if pending:
-            ok, message = self.answer_approval(pending, action)
-            if not ok:
-                self.notify(message)
-        self.indicate(self.bar.last if self.bar else "")
 
     def toggle_talk(self):
         """The microphone in the ask field: click to talk, click again to send."""
@@ -1204,8 +1189,8 @@ class Panel:
                       margin_top=22, margin_bottom=22, margin_start=22, margin_end=22)
         dialog.set_child(box)
         box.append(label("Remembered access", "heading"))
-        box.append(label("Drive reuses your shared screen between tasks for up to 5 idle minutes or "
-                         "30 minutes total. Ubuntu may remember the selection across sessions. "
+        box.append(label("A running task has no time limit. Between tasks, Drive keeps your shared screen for up to "
+                         "5 idle minutes. Ubuntu may remember the selection across sessions. "
                          "Ctrl+Alt+X ends the current session."))
         box.append(label("Guide, Dry Run and Background remember approved recipients and screen choices "
                          "separately from Drive. The microphone starts only when you ask."))
@@ -1381,9 +1366,6 @@ class Panel:
         job.scope = (mode, provider, target) if external else (mode,)
         worker = job.worker if isinstance(job, VoiceJob) else job
         worker.desktop = session
-        if self.approve_next and not quick and not external:
-            worker.approved, worker.approved_action = self.approve_next
-        self.approve_next = None
         if not quick:
             worker.context = self.memory.hint(job.scope)
             if isinstance(worker, FastJob):
@@ -1432,14 +1414,6 @@ class Panel:
                 if isinstance(worker_of(job), FastJob):
                     self.show_steps(job)
             return False
-        if kind == "confirm_expired":
-            pending = self.overlay.pending()
-            if pending and pending["kind"] == "confirm":
-                self.overlay.resolve("reject", "No answer in time. Skipped that step.")
-                self.title.set_text("Now")
-                self.show_steps(job)
-                self.indicate("Working…")
-            return False
         if kind == "draw":
             if not job.cancel.is_set():
                 self.overlay.draw(value)
@@ -1447,19 +1421,6 @@ class Panel:
         if kind == "target":
             if not job.cancel.is_set() and not job.pause.is_set():
                 self.overlay.companion(*value)
-            return False
-        if kind == "confirm":
-            if not job.cancel.is_set():
-                self.overlay.approval("confirm", f"Allow OpenSky to {value['summary'] or 'do this step'}?",
-                                      "Fast Drive stopped before a sensitive step. Approve lets it do exactly "
-                                      "this once. Reject skips it. Cancel stops the task.",
-                                      countdown=value.get("countdown", 0), at=value.get("at"))
-                self.indicate("Review step")
-                self.title.set_text("Allow this step?")
-                self.show_steps(job, value["summary"] or "A sensitive step")
-                self.log.set_text(value["summary"] or "A sensitive step")
-                self.scroll.get_vadjustment().set_value(0)
-                self.surface()
             return False
         if kind == "consent":
             self.overlay.approval("access", "Allow this recipient for future tasks?", value)
@@ -1484,23 +1445,16 @@ class Panel:
                 self.stop_button.set_visible(False)
                 self.footer.set_text("Microphone turns off after 15 seconds")
             return False
-        if kind in ("switching", "switch"):
+        if kind == "switching":
             if not job.cancel.is_set() and not job.pause.is_set():
-                if kind == "switch":
-                    self.overlay.approval("switch", f"Switch to “{value}”?",
-                                          "Approve stops the current task and starts this one.")
-                self.indicate("Confirm switch" if kind == "switch" else "Switching tasks")
-                self.title.set_text("Switch tasks?" if kind == "switch" else "Pausing…")
-                self.message.set_text("Say “confirm” or “cancel” within 20 seconds." if kind == "switch"
-                                      else "Waiting for the current task to stop.")
+                self.indicate("Switching tasks")
+                self.title.set_text("Switching…")
+                self.message.set_text("Waiting for the current task to stop.")
                 self.log.set_text(value)
                 self.scroll.get_vadjustment().set_value(0)
                 self.stop_button.set_visible(True)
-                self.footer.set_text("Cancel keeps the result." if job.follow_until else
-                                     "Cancel leaves the original task paused.")
+                self.footer.set_text("")
                 self.pause_button.set_label("Cancel switch")
-                if kind == "switch":
-                    self.surface()
             return False
         if kind == "progress":
             if not job.cancel.is_set() and not job.pause.is_set():
@@ -1545,12 +1499,6 @@ class Panel:
             return False
         if kind != "replace":
             self.overlay.finished("paused" if kind == "paused" else kind, value)
-            if kind == "paused" and worker.review:
-                self.overlay.approval(
-                    "review", f"Allow OpenSky to {worker.review_action or 'continue the sensitive action'}?"
-                    if worker.review_action else "Allow OpenSky to continue the sensitive action?",
-                    "OpenSky stopped before a sensitive action. Approve lets it do exactly this once. "
-                    "Reject keeps the task paused so you can finish it yourself.")
         if kind == "replace":
             done = job.outcome[0] == "finished"
             summary = job.outcome[1] if done else self.last_progress(job)
@@ -1570,9 +1518,7 @@ class Panel:
             self.record(job, kind, value)
         if live:
             run = self.online_request
-            if kind == "paused" and worker.review:
-                run.stop.set()
-            elif not run.stop.is_set():
+            if not run.stop.is_set():
                 if (kind == "finished" and isinstance(job, ShortcutJob) and self.memory.enabled
                         and not getattr(job, "forget_result", False)):
                     run.last_action = job.action
@@ -1606,9 +1552,6 @@ class Panel:
                  "failed": "What happened"}[kind]
         self.indicate({"finished": "Task ended", "stopped": "Stopped", "paused": "Paused",
                        "failed": "Check OpenSky"}[kind])
-        if kind == "paused" and worker.review:
-            self.indicate("Review action")
-            self.surface()
         if kind == "finished" and value and fastdrive.settings()["speak"]:
             speech_out.say(value)
         self.title.set_text(title)
@@ -2597,46 +2540,6 @@ class Panel:
                 return stale
             hub.resolve(action, "Allowed." if action == "approve" else "Declined.")
             self.toggle_pause() if action == "approve" else self.stop_job()
-        elif kind == "confirm":
-            worker = job.worker if isinstance(job, VoiceJob) else job
-            if not isinstance(worker, FastJob) or not worker.pending_confirm or job.cancel.is_set():
-                return stale
-            if action == "cancel":
-                hub.resolve("cancel", "Task stopped.")
-                self.stop_job()
-                return True, ""
-            hub.resolve(action, "Approved once." if action == "approve" else "Skipped.")
-            if self.window.is_active():
-                self.window.minimize()      # answered here: give the app its focus back
-            worker.answer(worker.pending_confirm["id"], action == "approve")
-            self.title.set_text("Now")
-        elif kind == "switch":
-            if not isinstance(job, VoiceJob) or not job.pending:
-                return stale
-            if action == "approve":
-                if not (job.ready.is_set() and job.finished.is_set()):
-                    return False, "Still stopping the current task. Try again in a moment."
-                hub.resolve("approve", "Switching tasks…")
-                job.confirmed = True
-            else:
-                hub.resolve(action, "Switch cancelled.")
-                job.worker.pause.set()
-                job.pause.set()
-        elif kind == "review":
-            previous = self.paused_job
-            if job or not previous or self.requesting:
-                return stale
-            worker = previous.worker if isinstance(previous, VoiceJob) else previous
-            if action == "approve":
-                hub.resolve("approve", "Approved once. Resuming…")
-                self.approve_next = (1, worker.review_action or "the blocked sensitive action")
-                self.toggle_pause()
-            elif action == "reject":
-                hub.resolve("reject", "Declined. The task stays paused.")
-                hub.paused("Declined. Finish it yourself, resume, or give a new instruction.")
-            else:
-                hub.resolve("cancel", "Task stopped.")
-                self.stop_job()
         elif kind == "voice_preview":
             if self.current is None or self.current.session.closed.is_set():
                 return stale
@@ -2667,10 +2570,6 @@ class Panel:
         if self.current is not None or run is not None or self.dictation or self.requesting:
             return False, "Finish the current voice request first."
         pending = self.overlay.pending()
-        if pending and pending["kind"] == "confirm" and self.job:
-            # A new instruction answers Fast Drive's question with "no, do this instead".
-            self.answer_approval(pending, "reject")
-            pending = self.overlay.pending()
         if pending:
             return False, "Answer the waiting request first."
         if self.job:

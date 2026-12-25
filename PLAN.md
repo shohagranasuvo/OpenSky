@@ -211,9 +211,11 @@ nested desktop and checked by screenshot.
   Bangla and automatic language still use online speech.
 - Instagram, LinkedIn, ChatGPT, Gmail, WhatsApp and others, Google/YouTube searches, and
   chains of them ("open Brave and go to Instagram, then LinkedIn") open without the planner.
-- Approving a step with the real mouse no longer counts as a takeover.
-- Clicks on Delete, Discard, Pay, Send… ask first (`FastJob.risky_click`, on-device OCR).
+- No approvals (user's decision): every question from the planner is answered yes, and the
+  classic engine's and task-switch questions are gone. The takeover pause and Ctrl+Alt+X stay.
 - A harmless miss (wrong app name, OpenSky in front) makes the planner look again instead of
   ending the task.
 - The capsule leaves with OpenSky.
 - Planner time is still 2.5–4 s to the first action and about 3 s a round on the ChatGPT plan.
+- No time limit on a running task: Freefall's 2 minutes and 10 rounds, the classic engine's
+  30 minutes and the 30-minute screen access no longer end one (`bench/run_drive.py long`).

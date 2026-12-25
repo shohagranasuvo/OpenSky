@@ -109,9 +109,6 @@ class Job:
         self.input_failed = False
         self.pause = threading.Event()
         self.result = self.error = self.review = ""
-        self.review_action = ""   # public description of the blocked sensitive action
-        self.approved = 0         # sensitive actions the user approved for this run
-        self.approved_action = ""
         self.completed = False
         self.last_activity = time.monotonic()
         self.waiting = self.stalled = False
@@ -232,10 +229,6 @@ class Job:
                        "have partially succeeded. Inspect the current state before continuing. "
                        "Never replay an uncertain action. Ask if unclear. Previous progress: "
                        + json.dumps(self.steps[-12:]) + "\n")
-        if self.approved and self.approved_action:
-            prompt += ("The user approved exactly one sensitive action that was blocked before: "
-                       + json.dumps(self.approved_action) + ". Check the screen, then perform it once "
-                       "if it still matches. Any other sensitive action still needs approval.\n")
         return prompt + "User request: " + self.task
 
     def first_view(self, directory):
@@ -289,7 +282,6 @@ class Job:
         try:
             proc.stdin.write(prompt.encode())
             proc.stdin.close()
-            deadline = time.monotonic() + 1800
             while True:
                 if self.desktop:
                     self.watchdog()
@@ -302,9 +294,6 @@ class Job:
                 if (directory / "revoked").exists():
                     self.cancel.set()
                 if self.cancel.is_set() or self.pause.is_set():
-                    break
-                if time.monotonic() >= deadline:
-                    self.error = "Time limit reached. Check the desktop before continuing."
                     break
                 if proc.poll() is not None:
                     if proc.returncode and not self.error:

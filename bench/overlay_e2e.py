@@ -43,7 +43,6 @@ def main():
     from gi.repository import GLib, Gtk
     import voice_window
     import fastdrive
-    fastdrive.save_settings(confirm=True)  # this check is about the approval buttons
     engine = sys.argv[sys.argv.index("--engine") + 1] if "--engine" in sys.argv else "fast"
     fastdrive.save_settings(engine=engine)  # throwaway state folder (bench/isolated.sh)
     # The engine lives in the real data folder, not the throwaway one.
@@ -87,10 +86,6 @@ def main():
             session.pointer(*point, "left")
         return point
 
-    def approve(session):
-        """The panel's Approve, or Now on the pill beside the button a question is about."""
-        return click("Approve", session) or click("Allow this step now", session)
-
     def expand(session):
         if not find("Stop now"):
             click("OpenSky activity", session)
@@ -133,18 +128,7 @@ def main():
             check("real tool activity shown", action, action and action["message"])
             check("capsule shows the live step", has("Working") or has("Thinking"))
             check("main window minimized while working", on_main(lambda: not panel.window.is_active()))
-            # Fast Drive asks before typing spaced text right after a click (Freefall's gate
-            # cannot know the click focused a field): approve in the overlay like a user.
-            prompts, start = 0, since
-            while True:
-                done = wait_event({"task.completed", "task.failed", "task.cancelled", "approval.required"}, start, 120)
-                if not done or done["type"] != "approval.required" or prompts >= 3:
-                    break
-                prompts += 1
-                time.sleep(1)
-                start = mark()
-                approve(eye)
-            print(f"  note: {prompts} safety prompt(s) approved during the first task")
+            done = wait_event({"task.completed", "task.failed", "task.cancelled"}, since, 120)
             if not (done and done["type"] == "task.completed"):
                 for event in state["events"][since:][-14:]:
                     print("    overlay:", event["type"], str(event.get("message", ""))[:140])
@@ -155,50 +139,14 @@ def main():
                   reply and reply[-1]["message"][:80])
             shot(eye, "1-done")
 
-            # 2. A sensitive action waits for approval in the overlay; Approve allows it once.
+            # 2. The request is the permission: closing and discarding asks nothing.
             time.sleep(1)
             since = run_task(panel, "Close the text editor window and discard the unsaved changes.")
-            approval = wait_event({"approval.required"}, since, 120)
-            check("sensitive action asks for approval", approval, approval and approval["message"])
-            if not approval:
-                for event in state["events"][since:][-12:]:
-                    print("    overlay:", event["type"], str(event.get("message", ""))[:120])
-                job = on_main(lambda: panel.job or panel.paused_job)
-                worker = getattr(job, "worker", job)
-                for line in getattr(worker, "lines", []):
-                    print("    line:", line)
-            if approval:
-                time.sleep(1)
-                shot(eye, "2-approval")
-                check("approval buttons visible", (find("Approve") and find("Reject")) or (find("Allow this step now") and find("Skip this step")))
-                check("never approved automatically", wait_event({"approval.resolved"}, since, 3) is None)
-                after = mark()
-                approve(eye)
-                resolved = wait_event({"approval.resolved"}, since, 10)
-                check("Approve click resolves the request", resolved and resolved.get("outcome") == "approve")
-                more = 0
-                while True:  # Fast Drive asks before each sensitive line (Ctrl+W, then Alt+F4)
-                    done = wait_event({"task.completed", "task.failed", "approval.required"}, after, 120)
-                    if not done or done["type"] != "approval.required" or more >= 3:
-                        break
-                    more += 1
-                    time.sleep(1)
-                    shot(eye, f"2-approval-{more + 1}")
-                    after = mark()
-                    approve(eye)
-                print(f"  note: {more} more prompt(s) approved after the first")
-                time.sleep(1)
-                shot(eye, "2-after")
-                check("approved action ran exactly once (editor closed)", editor.poll() is not None)
-                print(f"  note: task then ended as {done and done['type']}: {done and done['message']}")
-                if not done or done["type"] != "task.completed":
-                    print("    recorded:", [t["steps"] for t in fastdrive.history()["tasks"][:1]])
-                if not done:
-                    job = on_main(lambda: panel.job or panel.paused_job)
-                    worker = getattr(job, "worker", job)
-                    print("    lines:", getattr(worker, "lines", None), "timings:", getattr(worker, "timings", None))
-                    for event in state["events"][after:][-8:]:
-                        print("    overlay:", event["type"], str(event.get("message", ""))[:120])
+            done = wait_event({"task.completed", "task.failed", "task.cancelled"}, since, 120)
+            time.sleep(1)
+            shot(eye, "2-after")
+            check("discarded as asked", done and done["type"] == "task.completed" and editor.poll() is not None,
+                  done and done["message"])
 
             # 3. Stop from the overlay cancels the real agent.
             if on_main(lambda: panel.grant) is None:
@@ -208,8 +156,7 @@ def main():
             editor = shell.launch("gnome-text-editor", "--new-window")
             time.sleep(4)
             since = run_task(panel, LONG)
-            # Fast Drive may first ask before typing line breaks: a prompt means it started.
-            check("long task started", wait_event({"action.started", "approval.required"}, since, 60))
+            check("long task started", wait_event({"action.started"}, since, 60))
             expand(eye)
             pressed = click("Stop now", eye)
             stopped = wait_event({"task.cancelled"}, since, 15)
@@ -225,7 +172,7 @@ def main():
                 desk.start()
                 on_main(lambda: panel.hold_access(desk))
             since = run_task(panel, LONG)
-            wait_event({"action.started", "approval.required"}, since, 60)
+            wait_event({"action.started"}, since, 60)
             expand(eye)
             if click("Instruction for OpenSky", eye, roles=None):
                 time.sleep(.4)
@@ -269,6 +216,8 @@ def main():
         app.run(None)
         app = None  # OpenSky is gone; its D-Bus name is released with the connection
         time.sleep(2)
+        check("nothing ever asked for approval",
+              not [e for e in state["events"] if e["type"] == "approval.required"])
         check("the capsule leaves with OpenSky", not any(has(w) for w in ("Offline", "Ready for your next", "Done")))
     finally:
         shell.close()
