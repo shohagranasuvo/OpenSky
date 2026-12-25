@@ -5,7 +5,6 @@ import select
 import subprocess
 import threading
 import time
-from contextlib import ExitStack
 from gi.repository import Gio
 
 INTERFACE = "org.local.UbuntuDesktopControl"
@@ -76,11 +75,17 @@ def inform(message):
 
 
 class Takeover:
-    """Wait only for readability. Never read, decode, store or grab device events."""
+    """Wait only for readability. Never read, decode, store or grab device events.
+
+    Until OpenSky sends its first input of a task, local input is the user giving the
+    instruction (Enter, a click on Send, moving the mouse away). It is discarded by reopening
+    the devices. From the first input onward, any local input pauses automation."""
     def __init__(self, closed, paused):
         self.closed, self.paused = closed, paused
         self.disarmed = threading.Event()
         self.ready = threading.Event()
+        self.live = threading.Event()
+        self.going_live = threading.Event()
         self.devices = 0
         self.thread = threading.Thread(target=self._watch, daemon=True, name="manual-takeover")
 
@@ -96,33 +101,69 @@ class Takeover:
             self.paused.set()
             raise RuntimeError("Manual takeover could not be armed. Desktop input remains paused.")
 
+    def go_live(self):
+        """Called before OpenSky's first input. Earlier local input is forgotten."""
+        if self.live.is_set():
+            return
+        self.going_live.set()
+        if not self.live.wait(1.0):
+            self.paused.set()
+            raise RuntimeError("Manual takeover did not start. Desktop input remains paused.")
+
+    def _open(self, paths):
+        fds, poll = [], select.poll()
+        for path in paths:
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
+            except OSError:
+                continue
+            fds.append(fd)
+            poll.register(fd, select.POLLIN)
+        return fds, poll
+
+    @staticmethod
+    def _close(fds):
+        for fd in fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
     def _watch(self):
-        with ExitStack() as held:
-            poll = select.poll()
-            paths = set(physical_devices())
-            for path in paths:
-                try:
-                    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
-                except OSError:
-                    continue
-                held.callback(os.close, fd)
-                poll.register(fd, select.POLLIN)
-                self.devices += 1
-            if self.devices != len(paths):
-                self.devices = 0
+        paths = set(physical_devices())
+        fds, poll = self._open(paths)
+        try:
+            self.devices = len(fds) if len(fds) == len(paths) else 0
             self.ready.set()
             if not self.devices:
                 return
             next_scan = time.monotonic() + 1
             while not (self.closed.is_set() or self.paused.is_set() or self.disarmed.is_set()):
+                if not self.live.is_set() and self.going_live.is_set():
+                    self._close(fds)
+                    fds, poll = self._open(paths)
+                    if len(fds) != len(paths):
+                        self.paused.set()
+                        break
+                    self.live.set()
                 if poll.poll(60):
-                    self.paused.set()
-                    break
+                    if self.live.is_set():
+                        self.paused.set()
+                        break
+                    # The user is still giving the instruction. Drop it without reading.
+                    self._close(fds)
+                    fds, poll = self._open(paths)
+                    if len(fds) != len(paths):
+                        self.paused.set()
+                        break
+                    continue
                 if time.monotonic() >= next_scan:
                     if set(physical_devices()) != paths:
                         self.paused.set()
                         break
                     next_scan = time.monotonic() + 1
+        finally:
+            self._close(fds)
         if self.paused.is_set() and not self.closed.is_set() and not self.disarmed.is_set():
             if os.environ.get("OPENSKY_CONTROL"):
                 inform("Task paused. Open OpenSky to resume or stop.")

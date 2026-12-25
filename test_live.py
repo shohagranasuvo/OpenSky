@@ -101,6 +101,8 @@ class LiveTests(unittest.TestCase):
             with patch("interrupt.physical_devices",return_value=[channel]), patch("interrupt.inform"):
                 guard = Takeover(self.s.closed,self.s.paused)
                 guard.arm()
+                self.s.guard = guard  # typing starts the watcher, as in a real session
+                self.addCleanup(setattr, self.s, "guard", None)
                 started = threading.Event()
                 finished = threading.Event()
                 def type_letters():
@@ -112,6 +114,7 @@ class LiveTests(unittest.TestCase):
                 t = threading.Thread(target=type_letters)
                 t.start()
                 started.wait(1)
+                self.assertTrue(guard.live.wait(3))  # typing has sent its first key
                 time.sleep(0.04)
                 start = time.perf_counter()
                 with channel.open('wb') as output:

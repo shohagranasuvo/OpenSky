@@ -275,6 +275,8 @@ class Session:
             raise PermissionError("Desktop sharing ended.")
         if self.paused.is_set():
             raise Paused("Input paused for manual control. Wait for the user to ask to resume.")
+        if self.guard:
+            self.guard.go_live()
 
     def delay(self, seconds):
         end = time.monotonic() + seconds

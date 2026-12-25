@@ -1,3 +1,5 @@
+import time
+import os
 """Voice model catalog, on-device routing, batched input and the screenshot-first prompt.
 No microphone, real desktop, network or account is used."""
 import io
@@ -237,6 +239,72 @@ class TopBarPipe(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertNotIn("Traceback", result.stderr)
         self.assertIn("False [1]", result.stderr)
+
+
+class LateTakeover(unittest.TestCase):
+    """Fake input devices that behave like evdev: each open starts with no queued events."""
+    def setUp(self):
+        import interrupt, select, threading
+        self.interrupt = interrupt
+        self.writers = []
+        test = self
+
+        def fresh_open(guard, paths):
+            for w in test.writers:
+                os.close(w)
+            test.writers, fds, poll = [], [], select.poll()
+            for _ in paths:
+                r, w = os.pipe()
+                fds.append(r)
+                test.writers.append(w)
+                poll.register(r, select.POLLIN)
+            return fds, poll
+        patches = [patch.object(interrupt, "physical_devices", lambda: iter([Path("/dev/input/event0")])),
+                   patch.object(interrupt, "inform", lambda message: None),
+                   patch.object(interrupt.Takeover, "_open", fresh_open)]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        self.closed, self.paused = threading.Event(), threading.Event()
+        self.guard = interrupt.Takeover(self.closed, self.paused)
+        self.guard.arm()
+        self.addCleanup(self.guard.disarm)
+
+    def touch(self):
+        os.write(self.writers[0], b"x")
+        time.sleep(.3)
+
+    def test_input_while_giving_instruction_is_ignored(self):
+        self.touch()
+        self.touch()
+        self.assertFalse(self.paused.is_set())
+
+    def test_input_after_first_action_still_takes_over(self):
+        self.touch()
+        self.guard.go_live()
+        self.assertFalse(self.paused.is_set())
+        self.touch()
+        self.assertTrue(self.paused.is_set())
+
+    def test_new_task_after_takeover_works(self):
+        import portal
+        session = portal.Session.__new__(portal.Session)
+        session.closed, session.paused = self.closed, self.paused
+        session.guard, session.active_job, session.parked = None, None, False
+        session.view = session.last_pointer = None
+        session.check = lambda: None
+        session.expired = lambda: False
+        self.guard.go_live()
+        self.touch()                       # user grabs the mouse mid-task
+        self.assertTrue(self.paused.is_set())
+        self.guard.disarm()
+        session.arm()                      # next instruction re-arms control
+        self.addCleanup(session.guard.disarm)
+        self.writers and self.touch()      # user clicks Send / moves the mouse away
+        session.input_ready()              # first action proceeds
+        self.assertFalse(self.paused.is_set())
+        self.touch()                       # touching it now hands control back
+        self.assertTrue(self.paused.is_set())
 
 if __name__ == "__main__":
     unittest.main()
