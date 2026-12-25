@@ -43,6 +43,7 @@ def main():
     from gi.repository import GLib, Gtk
     import voice_window
     import fastdrive
+    fastdrive.save_settings(confirm=True)  # this check is about the approval buttons
     engine = sys.argv[sys.argv.index("--engine") + 1] if "--engine" in sys.argv else "fast"
     fastdrive.save_settings(engine=engine)  # throwaway state folder (bench/isolated.sh)
     # The engine lives in the real data folder, not the throwaway one.

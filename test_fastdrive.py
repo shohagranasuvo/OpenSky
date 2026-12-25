@@ -230,6 +230,29 @@ class Conversation(unittest.TestCase):
         self.assertFalse(self.risky("Discard", asked=("1",))[0])                         # approved already
         self.assertFalse(self.risky("Discard", line="move 50 50")[0])
 
+    def test_the_request_is_the_permission(self):
+        yes = [("Close the editor and discard the changes", "Discard"), ("Delete the old draft", "Delete"),
+               ("Open Gmail, write hi to Maya and send it", "Send"), ("Close it without saving", "Discard"),
+               ("Go to LinkedIn and post hello", "Post"), ("Can you remove the first row", "Delete")]
+        no = [("Open the email from Maya", "Send"), ("Type text in the editor", "Send"), ("Tidy up", "Delete"),
+              ("Write a reply but don't send it", "Send"), ("Open the latest post", "Post"),
+              ("Buy the beads", "Buy now"), ("Submit the form", "Submit order"), ("Send it", "Delete")]
+        for task, label in yes + no:
+            self.assertEqual(fastdrive.asked_for(task, label), (task, label) in yes, (task, label))
+        self.assertFalse(self.risky("Discard", task="Close the editor and discard the changes")[0])
+        self.assertTrue(self.risky("Buy now", task="Buy the beads", answer=False)[0])
+
+    def test_closing_what_you_asked_to_close_does_not_ask(self):
+        for task, summary, careful, asks in (("Close the editor", "press ctrl+w", False, False),
+                                             ("Close the editor", "press ctrl+w", True, True),
+                                             ("Rename the file", "press ctrl+w", False, True),
+                                             ("Don't close the editor", "press alt+f4", False, True),
+                                             ("Close the editor", "type (a password field)", False, True)):
+            job = self.job()
+            job.task, job.careful, job.ask = task, careful, Mock(return_value=False)
+            job.confirm({"confirm_id": "k", "summary": summary})
+            self.assertEqual(job.ask.called, asks, (task, summary, careful))
+
     def test_reads_the_button_under_the_pointer(self):
         from PIL import Image, ImageDraw, ImageFont
         from vision import labels_at
@@ -579,7 +602,7 @@ class Wiring(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(fastdrive.permissions, "root", return_value=Path(folder)):
-            self.assertEqual(fastdrive.settings(), {"engine": "fast", "provider": "", "speak": False, "private": False, "onboarded": False})
+            self.assertEqual(fastdrive.settings(), {"engine": "fast", "provider": "", "speak": False, "private": False, "confirm": False, "onboarded": False})
             self.assertEqual(fastdrive.provider_spec("gpt-5.5"), "chatgpt:gpt-5.5")
             fastdrive.save_settings(engine="classic", provider="anthropic:claude-sonnet-5-5")
             self.assertEqual(fastdrive.settings()["engine"], "classic")

@@ -59,6 +59,7 @@ def settings():
     return {"engine": engine, "provider": provider,
             "speak": data.get("speak") is True,          # spoken replies, off by default
             "private": data.get("private") is True,      # Private mode: one app only
+            "confirm": data.get("confirm") is True,      # ask before ordinary steps, off by default
             "onboarded": data.get("onboarded") is True}
 
 
@@ -66,10 +67,10 @@ def save_settings(**changes):
     data = settings()
     if "engine" in changes and changes["engine"] not in ("fast", "classic"):
         raise ValueError("Unknown Drive engine.")
-    for flag in ("speak", "onboarded", "private"):
+    for flag in ("speak", "onboarded", "private", "confirm"):
         if flag in changes and not isinstance(changes[flag], bool):
             raise ValueError(f"{flag} must be true or false.")
-    unknown = set(changes) - {"engine", "provider", "speak", "onboarded", "private"}
+    unknown = set(changes) - {"engine", "provider", "speak", "onboarded", "private", "confirm"}
     if unknown:
         raise ValueError("Unknown setting: " + ", ".join(sorted(unknown)))
     if changes.get("provider") and not SPEC.fullmatch(changes["provider"]):
@@ -702,6 +703,26 @@ class Frames:
 # again. Anything else, even an app name it got slightly wrong, stops the whole task.
 LOOK_AGAIN = "stale_target"
 ANSWER_SECONDS = 25.0     # for OpenSky's own question; the brain waits 30 s for a step's result
+# Words in a request that already give permission for a button with that meaning. They count only
+# as an instruction ("then send it"), not as a thing ("open the email"). Paying is never in here.
+SAID = [("send|message|text|email|e-mail|reply", ""), ("submit|apply", ""), ("post|publish|share|tweet", ""),
+        ("delete|erase|remove|discard|clear|empty", "without saving|(?:do not|don['’]?t) save")]
+ORDER = (r"(?:^|[,.;:]|\b(?:and|then|to|please|now|also|just|you|or)\b)\s*(?:click|press)?\s*(?:the\s+)?"
+         r"(?:%s)\b")
+SAID = [(re.compile(rf"\b(?:{verbs})\b", re.I),
+         re.compile(ORDER % verbs + (rf"|\b(?:{phrases})\b" if phrases else ""), re.I)) for verbs, phrases in SAID]
+REFUSED = re.compile(r"\b(?:do not|don['’]?t|never|without|not)\s+(?!sav)[^,.;]*", re.I)
+PAYS = re.compile(r"\b(?:pay|payment|buy|purchase|order|transfer|checkout)\b", re.I)
+CLOSE_TASK = re.compile(r"(?:^|[,.;:]|\b(?:and|then|to|please|now|also|just|you)\b)\s*(?:close|quit|exit)\b", re.I)
+CLOSE_KEYS = re.compile(r"press (?:ctrl\+(?:shift\+)?[wq]|alt\+f4)(?: \(.*\))?$", re.I)
+
+
+def asked_for(task, label):
+    """The request itself tells OpenSky to do what this button does."""
+    said = REFUSED.sub(" ", task)
+    return not PAYS.search(label) and any(button.search(label) and order.search(said) for button, order in SAID)
+
+
 DRAW_VERBS = {"box", "highlight", "circle", "ellipse", "line", "arrow", "stroke", "step", "label", "card",
               "text", "pen", "marker", "erase", "answer", "clear", "point_at"}
 SCALED = ("x", "y", "w", "h", "r", "x1", "y1", "x2", "y2")
@@ -814,6 +835,7 @@ class FastJob(Job):
         self.clocks = {}              # cmd_id -> Freefall's six clocks (ms)
         self.cmd_index = {}           # cmd_id -> index in self.lines
         self.prompts = 0
+        self.careful = settings()["confirm"]   # False: the request itself is the permission
         self.line_seconds = {}        # index in lines -> what each line took, including the planner's thinking
         self.line_mark = None
 
@@ -954,7 +976,7 @@ class FastJob(Job):
         with connect(url, max_size=32 * 1024 * 1024, open_timeout=8) as ws:
             self.ws = ws
             self.send("session.create", client="OpenSky/linux", platform="linux", mode=self.mode,
-                      modes=["dry-run", "drive", "guide"], drive_consent=True, confirmations=True,
+                      modes=["dry-run", "drive", "guide"], drive_consent=True, confirmations=self.careful,
                       capture="app" if self.target else "screen", input_backend="gnome-remote-desktop",
                       **({"target_app": self.target["app"]} if self.target else {}),
                       displays=[{"id": 1, "width_pt": logical[0], "height_pt": logical[1],
@@ -1213,8 +1235,11 @@ class FastJob(Job):
             countdown = max(10.0, min(300.0, float(data.get("countdown_s") or 60)))
         except (TypeError, ValueError):
             countdown = 60.0
-        approved = self.ask(confirm_id, str(data.get("summary", ""))[:200], countdown,
-                            self.targets.get(data.get("cmd_id")))
+        summary = str(data.get("summary", ""))[:200]
+        # The brain always asks before keys that close a window. "Close the editor" already said so.
+        said = not self.careful and CLOSE_KEYS.match(summary) and CLOSE_TASK.search(REFUSED.sub(" ", self.task))
+        approved = bool(said) and not self.cancel.is_set() or self.ask(
+            confirm_id, summary, countdown, self.targets.get(data.get("cmd_id")))
         if approved and data.get("cmd_id"):
             self.asked.add(data["cmd_id"])
         self.send("confirm.reply", confirm_id=confirm_id, approved=approved)
@@ -1263,4 +1288,5 @@ class FastJob(Job):
         except (LineError, ValueError, IndexError, TypeError, OSError, RuntimeError):
             return ""       # nothing readable: the planner's own gate still applies
         return next((label[:40] for label in labels if len(label.split()) <= 4 and RISK.match(label)
-                     and label.casefold() != requested_action(self.task)), "")
+                     and label.casefold() != requested_action(self.task)
+                     and (self.careful or not asked_for(self.task, label))), "")
