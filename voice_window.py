@@ -14,9 +14,10 @@ from interrupt import shortcut, subscribe_stop
 from portal import Session
 import permissions
 from background import Job
+from conversation import Conversation
 from linux_engine import LinuxJob, MODES, ENGINE, PROVIDERS, validate
 from voice_control import VoiceJob
-from voice import VoiceSession, microphones, pulse
+from voice import VoiceSession, microphones, pulse, replacement
 
 
 def label(text, css=None):
@@ -43,6 +44,7 @@ LANGUAGES = {"English commands": "en", "English dictation": "en",
 class Panel:
     def __init__(self, app):
         self.recent = []
+        self.memory = Conversation()
         self.dictation = None
         self.grant = None
         self.requesting = None
@@ -135,6 +137,13 @@ class Panel:
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroll.set_child(self.log)
         self.activity.append(self.scroll)
+        self.redirect_row = Gtk.Box(spacing=6)
+        self.redirect = Gtk.Entry(placeholder_text="Type a different task…", hexpand=True)
+        self.redirect.connect("activate", lambda *_: self.change_task())
+        self.redirect_row.append(self.redirect)
+        self.redirect_row.append(button("Change task", self.change_task))
+        self.redirect_row.set_visible(False)
+        self.activity.append(self.redirect_row)
         controls = Gtk.Box(spacing=10, homogeneous=True)
         self.stop_button = button("Stop", self.stop_job, "destructive-action")
         self.pause_button = button("Pause", self.toggle_pause, "suggested-action")
@@ -191,7 +200,7 @@ class Panel:
         self.task = Gtk.Entry(placeholder_text="Review your task")
         self.task.connect("activate", lambda *_: self.activate())
         self.tray.append(self.task)
-        self.disclosure = centered("Voice mode listens for corrections during tasks and for 15 seconds after YouTube tasks. "
+        self.disclosure = centered("Voice mode listens for corrections during tasks and for 15 seconds after each spoken Drive task. "
                                    "Nearby audio can trigger commands.", "note")
         self.tray.append(self.disclosure)
         self.scope = centered("Codex can see the screen and control input during tasks. OpenSky remembers access where supported. End sharing anytime.", "note")
@@ -211,6 +220,10 @@ class Panel:
         self.idle("Type a task or tap the microphone to speak.")
         self.text_panel.bind_property("visible", self.options, "visible", GObject.BindingFlags.SYNC_CREATE)
         self.mode.connect("notify::selected", self.select_mode)
+        self.mode.connect("notify::selected", lambda *_: self.memory.clear())
+        self.vendor.connect("notify::selected", lambda *_: self.memory.clear())
+        for field in (self.provider, self.target):
+            field.connect("changed", lambda *_: self.memory.clear())
         self.select_mode()
         self.text_panel.bind_property("visible", self.history_button, "visible", GObject.BindingFlags.SYNC_CREATE)
 
@@ -280,6 +293,11 @@ class Panel:
                       margin_top=18, margin_bottom=18, margin_start=18, margin_end=18)
         dialog.set_child(box)
         box.append(label("This session only · choose a request to edit it."))
+        memory = Gtk.CheckButton(label="Use recent context for follow-ups")
+        memory.set_active(self.memory.enabled)
+        memory.connect("toggled", lambda control: self.memory.enable(control.get_active()))
+        box.append(memory)
+        box.append(label("Share up to 6 recent requests and results with the same model for 30 minutes. Turning this off resets context."))
         scroll = Gtk.ScrolledWindow(vexpand=True)
         rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         scroll.set_child(rows)
@@ -299,6 +317,7 @@ class Panel:
             rows.append(label("No tasks yet."))
         def clear():
             self.recent.clear()
+            self.memory.clear()
             dialog.close()
         box.append(button("Clear recent tasks", clear))
         dialog.present()
@@ -325,6 +344,7 @@ class Panel:
                 self.end_access()
             try:
                 permissions.forget()
+                self.memory.clear()
             except OSError:
                 info.set_text("Could not clear saved access. Check the OpenSky state folder.")
                 return
@@ -424,6 +444,8 @@ class Panel:
         self.idle("Starting Linux mode…" if external else "Connecting to Codex…")
         self.text_panel.set_visible(False)
         self.activity.set_visible(True)
+        self.redirect_row.set_visible(False)
+        self.redirect.set_text("")
         self.command_label.set_text(text)
         self.command_label.set_tooltip_text(text)
         self.log.set_text("Checking the current state…" if history else "Waiting for the first step…")
@@ -436,6 +458,7 @@ class Panel:
         self.stop_button.set_sensitive(True)
         self.stop_button.set_visible(True)
         self.paused_job = None
+        self.can_follow = False
         def emit(kind, value):
             GLib.idle_add(self.job_event, job, kind, value)
         if external:
@@ -443,8 +466,11 @@ class Panel:
         else:
             job = VoiceJob(text, emit, voice) if voice else Job(text, emit, history)
         if voice:
-            self.footer.set_text("Say “stop”, “pause” or “switch to Facebook”  ·  Ctrl+Alt+X stops")
-        (job.worker if voice else job).desktop = session
+            self.footer.set_text("Say “stop”, “pause” or “actually…” to change tasks")
+        job.scope = (mode, provider, target) if external else (mode,)
+        worker = job.worker if voice else job
+        worker.desktop = session
+        worker.context = self.memory.hint(job.scope)
         self.access_settings.set_sensitive(False)
         self.job = job
         self.started = time.monotonic()
@@ -481,7 +507,7 @@ class Panel:
         if kind == "follow":
             if not job.pending and not job.cancel.is_set():
                 self.title.set_text("Result")
-                self.message.set_text("Say “FB” to switch to Facebook.")
+                self.message.set_text("Say “now…” followed by your next task.")
                 self.log.set_text(value)
                 self.pause_button.set_label("Finish listening")
                 self.stop_button.set_visible(False)
@@ -522,14 +548,19 @@ class Panel:
             return False
         if job.cancel.is_set():
             kind, value = "stopped", "Task stopped. Completed actions were not undone."
-        if kind == "replace":
-            if not job.pause.is_set():
-                self.start_job(value, voice=job.voice)
-                return False
+        if kind == "replace" and job.pause.is_set():
             kind, value = "paused", "Switch cancelled."
+        if kind == "replace":
+            done = job.outcome[0] == "finished"
+            summary = job.outcome[1] if done else self.last_progress(job)
+            self.memory.remember(job.scope, job.task, summary, interrupted=not done)
+            self.record(job, "finished" if done else "replaced", summary)
+            self.start_job(value, voice=job.voice)
+            return False
+        if kind == "finished":
+            self.memory.remember(job.scope, job.task, value)
         self.pause_button.set_visible(True)
-        self.recent.append((job.task, MODES[self.mode.get_selected()] + " · " + kind, value[:500], int(time.monotonic()-self.started)))
-        self.recent = self.recent[-12:]
+        self.record(job, kind, value)
         title = {"paused": "Paused", "stopped": "Stopped", "finished": "Result",
                  "failed": "Task interrupted"}[kind]
         self.title.set_text(title)
@@ -540,15 +571,40 @@ class Panel:
         self.scroll.get_vadjustment().set_value(0)
         self.pause_button.set_sensitive(True)
         self.stop_button.set_sensitive(True)
-        self.stop_button.set_visible(kind != "finished")
+        self.can_follow = kind == "finished" and self.memory.enabled and job.scope[0] != "demo"
+        self.stop_button.set_visible(kind != "finished" or self.can_follow)
         if kind == "paused":
             self.paused_job = job
+            self.redirect_row.set_visible(True)
             self.pause_button.set_label("Resume")
             self.footer.set_text("Sharing connected · Input paused" if self.grant else "Sharing ended. Resume only when you are ready.")
+        elif self.can_follow:
+            self.pause_button.set_label("Follow up")
+            self.stop_button.set_label("New chat")
         else:
             self.pause_button.set_label("New task")
             self.stop_button.set_label("Edit request")
         return False
+
+    def record(self, job, kind, value):
+        self.recent.append((job.task, job.scope[0] + " · " + kind, value[:500],
+                            int(time.monotonic() - self.started)))
+        self.recent = self.recent[-12:]
+
+    @staticmethod
+    def last_progress(job):
+        return " / ".join(job.steps[-3:])[-400:] or "No verified progress."
+
+    def change_task(self):
+        text = self.redirect.get_text().strip()
+        previous = self.paused_job
+        if not text or not previous or self.job or self.requesting or self.closing:
+            return
+        self.memory.remember(previous.scope, previous.task, self.last_progress(previous), interrupted=True)
+        self.paused_job = None
+        if text.lower() in ("fb", "facebook", "yt", "youtube"):
+            text = replacement(text, previous.task) or text
+        self.start_job(text)
 
     def scroll_end(self, job):
         if self.job is job:
@@ -564,6 +620,8 @@ class Panel:
             self.message.set_text("Waiting for the Linux client…")
             return
         if self.job:
+            if isinstance(self.job, VoiceJob):
+                self.job.worker.pause.set()
             self.job.pause.set()
             self.pause_button.set_sensitive(False)
             self.message.set_text("Pausing…")
@@ -584,6 +642,9 @@ class Panel:
                 self.end_access()
             self.paused_job = None
             self.idle("Task stopped. Completed actions were not undone.")
+        elif self.can_follow:
+            self.memory.clear()
+            self.idle("New chat. Previous tasks won’t be sent.")
         else:
             self.entry.set_text(self.command_label.get_text())
             self.idle("Review the request before sending again.")

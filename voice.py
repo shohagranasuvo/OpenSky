@@ -60,7 +60,7 @@ ALIASES = {"open you tube": "open youtube", "open can va": "open canva",
            "ask code x": "ask codex", "ask code": "ask codex",
            "switch windows": "switch window", "open file manager": "open files",
            "open editor": "open text editor", "stop sharing": "stop",
-           "stop listening": "stop", "pause listening": "pause"}
+           "stop listening": "stop", "pause listening": "pause", "wait": "pause", "hold on": "pause"}
 COMMANDS = {*SHORTCUTS, *SCROLL, "again", "a little more", *SEARCH, "ask codex", "stop", "pause",
             "confirm", "cancel", "show commands",
             *("open " + name for name in (*APPS, *SITES))}
@@ -89,7 +89,9 @@ def replacement(heard, previous):
             return ("If the YouTube video from this task is playing, pause it. "
                     "Open Facebook" + browser + ". Leave other tabs unchanged.")
         return "Open " + site + browser + "."
-    change = re.fullmatch(r"(?:change (?:the )?task to|instead do|switch task to) (.+)", text)
+    change = re.fullmatch(
+        r"(?:sky )?(?:change (?:the )?task to|instead(?: do)?|switch task to|"
+        r"actually|i mean|no|now|then)[, ]+(.+)", heard.strip(), re.I)
     if change and 1 < len(change[1]) <= 300 and change[1].isprintable():
         return change[1]
     return None

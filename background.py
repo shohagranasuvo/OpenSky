@@ -56,6 +56,7 @@ class Job:
         self.task, self.emit = task, emit
         self.steps = list(history)
         self.resuming = bool(history)
+        self.context = ""
         self.cancel = threading.Event()
         self.pause = threading.Event()
         self.result = self.error = ""
@@ -123,14 +124,17 @@ class Job:
         else:
             self.emit("finished", self.result)
 
-    def execute(self, directory):
-        prompt = RULES
+    def prompt(self):
+        prompt = RULES + self.context
         if self.resuming:
             prompt += ("The user explicitly resumed an interrupted task. Previous attempts may "
                        "have partially succeeded. Inspect the current state before continuing. "
                        "Never replay an uncertain action. Ask if unclear. Previous progress: "
                        + json.dumps(self.steps[-12:]) + "\n")
-        prompt += "User request: " + self.task
+        return prompt + "User request: " + self.task
+
+    def execute(self, directory):
+        prompt = self.prompt()
         if self.cancel.is_set() or self.pause.is_set():
             return
         proc = subprocess.Popen(command(directory), stdin=subprocess.PIPE, stdout=subprocess.PIPE,

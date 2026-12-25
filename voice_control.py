@@ -1,7 +1,6 @@
 """Local spoken interruption for a single user-approved voice task."""
 from contextlib import closing
 import math
-import re
 import threading
 import time
 
@@ -31,7 +30,7 @@ class VoiceJob(Job):
                 self.emit(kind, value)
             return
         self.outcome = (kind, value)
-        if kind == "finished" and re.search(r"\b(?:youtube|you tube|y ?t)\b", self.task, re.I):
+        if kind == "finished":
             self.follow_until = time.monotonic() + 15
             if not self.pending:
                 self.emit("follow", value)
@@ -56,6 +55,7 @@ class VoiceJob(Job):
             self.cancel.set()
             return
         if action == "pause" or (action == "cancel" and self.pending):
+            self.worker.pause.set()
             self.pause.set()
             return
         if not math.isfinite(score) or score < .55:

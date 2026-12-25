@@ -40,12 +40,21 @@ The last four modes use the optional [Freefall Linux release v0.3.1](https://git
 
 These screenshots use example tasks and simulated screen access. They show the interface, not a completed Chess.com match.
 
+## Follow up or start fresh
+
+Try **Open Chess.com in Brave**. When the result appears, choose **Follow up** and type **Open it in a second tab**. OpenSky can use the earlier request and result to understand “it”. Choose **New chat** to start with no earlier context.
+
+Context is on by default for this window. OpenSky sends up to six recent AI requests and results from the last 30 minutes to the selected model. A replacement can include partial progress from the interrupted task. OpenSky skips stopped and failed tasks, local shortcuts and the offline demo. Changing modes, providers, models or target apps resets context. The model must check the current screen before acting. Always review important actions.
+
+Open the history icon and turn off **Use recent context for follow-ups** to discard context for this window. **Clear recent tasks** also removes the visible list. Closing the app clears both. This does not erase anything already sent to a provider.
+
 ## Pause, stop or change your mind
 
 - **Pause** or move the mouse during a Drive task to take over. OpenSky ends that run. **Resume** checks the current screen and sends the previous request and recent progress so Codex can check what already happened.
 - **Stop** cancels the current run. It cannot undo actions already taken.
+- **Change by text** in Drive. Pause, type in **Type a different task…** and press Enter or choose **Change task**. The old task stays stopped and the microphone stays off. In Guide, Dry Run and Background, use **Stop** before submitting another request.
 - **Switch by voice** during a confirmed spoken task. For example, say “Open Brave and play YouTube”, confirm, then say “FB” or “switch to Facebook”. The old worker stops. Review the proposed switch and say **confirm** within 20 seconds. The new request asks Codex to pause the relevant video and open Facebook. OpenSky reuses your existing grant if available. Cancel or silence leaves an interrupted task paused.
-- After a YouTube voice task finishes, a 15-second countdown gives you time to change your mind. Choose **Finish listening** to end it early. Text tasks leave the microphone off.
+- During a confirmed English Drive task, say **actually, open my Downloads folder** to redirect it. After it finishes, you have 15 seconds to say **now find the newest PDF**. Wait for the preview and say **confirm**. Each change needs fresh confirmation. Choose **Finish listening** to end it early. Text tasks leave the microphone off.
 
 ## What can I say?
 

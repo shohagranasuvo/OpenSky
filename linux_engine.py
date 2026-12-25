@@ -120,9 +120,15 @@ class LinuxJob(Job):
         self.progress("Starting the local planner")
         with tempfile.TemporaryFile() as log:
             try:
-                brain = subprocess.Popen([ENGINE, "brain", "--port", str(port), "--provider", self.provider,
+                launcher = [ENGINE, "brain"]
+                if self.context:
+                    launcher = [ENGINE.parent / "python/bin/python3", "-I",
+                                Path(__file__).with_name("engine_context.py"), "serve", "--host", "127.0.0.1"]
+                brain = subprocess.Popen(launcher + ["--port", str(port), "--provider", self.provider,
                                           "--decider", "local", "--only-named-hosted", "--runs-dir", str(self.runs)], cwd=tmp, env=env,
-                                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+                                         stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
+                with brain.stdin:
+                    brain.stdin.write(self.context.encode())
                 deadline = time.monotonic() + 20
                 while not self.cancel.wait(.06):
                     status = os.pread(log.fileno(), 32768, 0).decode(errors="replace")

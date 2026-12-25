@@ -110,7 +110,7 @@ git pull --ff-only
 From the checkout, run these tests without opening your microphone or sharing your actual desktop.
 
 ```bash
-for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py test_engine.py test_permissions.py; do
+for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py test_engine.py test_permissions.py test_context.py; do
   .venv/bin/python -I "$suite" || break
 done
 ```
