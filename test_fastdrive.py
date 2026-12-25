@@ -1,0 +1,304 @@
+"""Fast Drive: Freefall protocol v1 as the owner app. No real screen, keys or model accounts."""
+import json
+from pathlib import Path
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+import fastdrive
+from fastdrive import Executor, FastJob, LineError, keysyms, owner_proof, tokens
+
+ENGINE = Path.home() / ".local/share/opensky-engines/freefall-v0.3.1"
+
+
+class FakeDesktop:
+    def __init__(self):
+        self.calls = []
+        self.view = None
+        self.paused = threading.Event()
+        self.parked = False
+
+    def pointer(self, *args):
+        self.calls.append(("pointer", *args))
+
+    def type_text(self, text):
+        self.calls.append(("type", text))
+
+    def chord(self, symbols):
+        self.calls.append(("chord", tuple(symbols)))
+
+    def notify(self, *args):
+        self.calls.append(("notify", *args))
+
+    def check(self, for_input=False):
+        self.calls.append(("check", for_input))
+
+    def delay(self, seconds):
+        self.calls.append(("delay", round(seconds, 3)))
+
+
+class Lines(unittest.TestCase):
+    def test_lenient_forms_models_write(self):
+        self.assertEqual(tokens("click 10 20"), ["click", "10", "20"])
+        self.assertEqual(tokens("- click(10, 20)"), ["click", "10", "20"])
+        self.assertEqual(tokens("2. `press ctrl+t`"), ["press", "ctrl+t"])
+        self.assertEqual(tokens('type “Hello, world”'), ["type", "Hello, world"])
+        self.assertEqual(tokens('open "Text Editor"'), ["open", "Text Editor"])
+
+    def test_keys_follow_freefall_names_on_linux(self):
+        from gi.repository import Gdk
+        name = Gdk.keyval_name
+        self.assertEqual([name(s) for s in keysyms("ctrl+shift+t")], ["Control_L", "Shift_L", "T"])
+        self.assertEqual([name(s) for s in keysyms("cmd+l")], ["Super_L", "l"])
+        self.assertEqual([name(s) for s in keysyms("option+left")], ["Alt_L", "Left"])
+        self.assertEqual([name(s) for s in keysyms("enter")], ["Return"])
+        self.assertEqual([name(s) for s in keysyms("backspace")], ["BackSpace"])
+        with self.assertRaises(LineError):
+            keysyms("t+ctrl")
+        with self.assertRaises(LineError):
+            keysyms("hyperdrive")
+
+
+class Executing(unittest.TestCase):
+    def setUp(self):
+        self.desktop = FakeDesktop()
+        self.run = Executor(self.desktop, (1280, 800)).run
+
+    def test_pointer_lines_use_frame_pixels(self):
+        self.run({"line": "click 100 200"})
+        self.run({"line": "click 5 6 right"})
+        self.run({"line": "double 7 8"})
+        self.run({"line": "drag 1 2 3 4"})
+        self.assertEqual(self.desktop.view, (1280, 800))
+        self.assertEqual([c for c in self.desktop.calls if c[0] == "pointer"], [
+            ("pointer", 100.0, 200.0, "left"), ("pointer", 5.0, 6.0, "right"),
+            ("pointer", 7.0, 8.0, "double"), ("pointer", 1.0, 2.0, "drag", 3.0, 4.0)])
+
+    def test_scroll_down_is_positive_wheel_steps(self):
+        self.run({"line": "scroll 640 400 0 360"})
+        self.assertIn(("notify", "PointerAxisDiscrete", "ui", 0, 6), self.desktop.calls)
+
+    def test_type_and_press(self):
+        self.run({"line": 'type "Ocean 42"'})
+        self.run({"line": "press ctrl+s"})
+        self.assertIn(("type", "Ocean 42"), self.desktop.calls)
+        self.assertTrue(any(c[0] == "chord" for c in self.desktop.calls))
+
+    def test_dry_run_and_guide_post_nothing(self):
+        self.run({"line": "click 1 1", "mode": "dry-run"})
+        with self.assertRaises(LineError):
+            self.run({"line": "click 1 1", "mode": "guide"})
+        self.assertEqual(self.desktop.calls, [])
+
+    def test_unknown_lines_fail_closed(self):
+        with self.assertRaises(LineError):
+            self.run({"line": "copy 0 0 10 10"})
+        with self.assertRaises(LineError):
+            self.run({"line": "click left"})
+
+    def test_held_keys_and_buttons_are_released(self):
+        executor = Executor(self.desktop, (1280, 800))
+        executor.run({"line": "hold shift"})
+        executor.run({"line": "hold mouse"})
+        released = executor.release_all()
+        self.assertEqual(len(released), 2)
+        ups = [c for c in self.desktop.calls if c[0] == "notify" and c[-1] == 0]
+        self.assertEqual(len(ups), 2)
+
+
+class Conversation(unittest.TestCase):
+    def job(self):
+        job = FastJob("Open the editor", Mock())
+        job.ws = Mock()
+        return job
+
+    def test_owner_proof_roles_differ(self):
+        token, nonce = "a" * 64, "b" * 32
+        self.assertNotEqual(owner_proof(token, fastdrive.OWNER_APP, nonce),
+                            owner_proof(token, fastdrive.OWNER_BRAIN, nonce))
+
+    def test_task_done_reports_the_reply_and_instant_lines_are_not_replies(self):
+        job = self.job()
+        self.assertFalse(job.handle_task({"task_id": 7, "state": "active", "origin": "user"}, time.monotonic()))
+        self.assertTrue(job.handle_task({"task_id": 7, "state": "done", "notes": ["Saved the file."]}, time.monotonic()))
+        self.assertTrue(job.completed)
+        self.assertEqual(job.result, "Saved the file.")
+        job = self.job()
+        job.handle_task({"task_id": 8, "state": "active", "origin": "user"}, time.monotonic())
+        job.handle_task({"task_id": 8, "state": "done", "notes": ["instant: scroll 640 400 0 360 (ok)"]}, time.monotonic())
+        self.assertEqual(job.result, "Done.")
+
+    def test_a_stopped_task_is_an_error_unless_the_user_stopped_it(self):
+        job = self.job()
+        job.handle_task({"task_id": 1, "state": "active", "origin": "user"}, 0)
+        job.handle_task({"task_id": 1, "state": "stopped", "notes": ["Could not find Send."]}, 0)
+        self.assertEqual(job.error, "Could not find Send.")
+        job = self.job()
+        job.cancel.set()
+        job.handle_task({"task_id": 1, "state": "active", "origin": "user"}, 0)
+        job.handle_task({"task_id": 1, "state": "stopped"}, 0)
+        self.assertEqual(job.error, "")
+
+    def test_confirmation_waits_for_the_user_and_never_approves_alone(self):
+        job = self.job()
+        job.cancel.set()  # the user stopped while the question was open
+        job.confirm({"confirm_id": "k1", "summary": "Press Send", "countdown_s": 3})
+        reply = json.loads(job.ws.send.call_args[0][0])
+        self.assertEqual((reply["type"], reply["data"]), ("confirm.reply", {"confirm_id": "k1", "approved": False}))
+        job = self.job()
+        threading.Timer(.2, lambda: job.answer("k2", True)).start()
+        job.confirm({"confirm_id": "k2", "summary": "Press Send", "countdown_s": 3})
+        reply = json.loads(job.ws.send.call_args[0][0])
+        self.assertTrue(reply["data"]["approved"])
+        job.emit.assert_any_call("confirm", {"id": "k2", "summary": "Press Send"})
+
+    def test_failed_line_is_reported_and_the_task_continues(self):
+        from portal import Paused
+        job = self.job()
+        stopped = job.run_commands({"cmds": [{"cmd_id": "1", "line": "copy 1 1 2 2"},
+                                             {"cmd_id": "2", "line": "click 3 4"}]},
+                                   Executor(FakeDesktop(), (100, 100)), time.monotonic(), Paused)
+        self.assertFalse(stopped)
+        results = json.loads(job.ws.send.call_args[0][0])["data"]["results"]
+        self.assertEqual([(r["cmd_id"], r["ok"]) for r in results], [("1", False), ("2", True)])
+
+    def test_opensky_in_front_makes_the_brain_look_again_then_pauses(self):
+        from portal import Paused
+        job = self.job()
+        desktop = FakeDesktop()
+
+        def blocked(*_):
+            job.pause.set()  # what portal.input_ready does
+            raise Paused("OpenSky has focus. Switch back to the target app first.")
+        desktop.pointer = blocked
+        batch = {"cmds": [{"cmd_id": "1", "line": "click 1 1"}, {"cmd_id": "2", "line": "click 2 2"}]}
+        for attempt in range(2):
+            self.assertFalse(job.run_commands(batch, Executor(desktop, (10, 10)), 0, Paused))
+            self.assertFalse(job.pause.is_set())
+            results = json.loads(job.ws.send.call_args[0][0])["data"]["results"]
+            self.assertEqual([(r["cmd_id"], r["ok"]) for r in results], [("1", False), ("2", False)])
+        self.assertTrue(job.run_commands(batch, Executor(desktop, (10, 10)), 0, Paused))
+        self.assertTrue(job.pause.is_set())
+
+    def test_locked_keyring_never_blocks_a_task(self):
+        never = threading.Event()
+        with patch.object(fastdrive, "load_key", side_effect=lambda vendor: never.wait(5) or ""):
+            started = time.monotonic()
+            self.assertEqual(fastdrive.saved_keys(timeout=.2), {})
+            self.assertLess(time.monotonic() - started, 1)
+        never.set()
+
+
+class Focus(unittest.TestCase):
+    def test_atspi_roles_in_the_gates_words(self):
+        from elements import focus_role
+        self.assertEqual(focus_role("text", True), "document")
+        self.assertEqual(focus_role("entry", False), "field")
+        self.assertEqual(focus_role("password text", False), "secure")
+        self.assertEqual(focus_role("entry", False, "Password"), "secure")
+        self.assertEqual(focus_role("push button", False), "button")
+        self.assertEqual(focus_role("combo box", False), "combobox")
+
+    def test_state_names_the_focus_and_the_last_line_run(self):
+        job = FastJob("x", Mock())
+        job.ws = Mock()
+        executor = Executor(FakeDesktop(), (10, 10))
+        executor.run({"line": "hold shift"})
+        job.report_state(executor, {"role": "field", "title": "Search"})
+        sent = json.loads(job.ws.send.call_args[0][0])["data"]
+        self.assertEqual(sent, {"held": ["shift"], "drive_consent": True,
+                                "ax_focus": {"role": "field", "title": "Search"}})
+        job.last_cmd = "c_000000000004"
+        job.report_state(executor, None)
+        sent = json.loads(job.ws.send.call_args[0][0])["data"]
+        self.assertNotIn("ax_focus", sent)  # unknown focus is never an old focus
+
+    def test_lines_after_a_key_press_wait_for_the_app(self):
+        from portal import Paused
+        job = FastJob("x", Mock())
+        job.ws = Mock()
+        desktop = FakeDesktop()
+        moments = []
+        desktop.type_text = lambda text: moments.append(time.monotonic())
+        desktop.chord = lambda symbols: moments.append(time.monotonic())
+        job.run_commands({"cmds": [{"cmd_id": "1", "line": "press return"},
+                                   {"cmd_id": "2", "line": 'type "x3"'}]},
+                         Executor(desktop, (10, 10)), time.monotonic(), Paused)
+        self.assertGreaterEqual(moments[1] - moments[0], fastdrive.SETTLE * .9)
+        self.assertEqual(job.last_cmd, "2")
+
+
+class Wiring(unittest.TestCase):
+    def test_voice_tasks_can_use_fast_drive_and_forward_its_questions(self):
+        from voice_control import VoiceJob
+        emitted = []
+        job = VoiceJob("open files", lambda *a: emitted.append(a), Mock(), FastJob)
+        self.assertIsInstance(job.worker, FastJob)
+        job.receive("confirm", {"id": "c", "summary": "Send"})
+        self.assertEqual(emitted, [("confirm", {"id": "c", "summary": "Send"})])
+        self.assertNotEqual(job.outcome[0], "confirm")
+
+    def test_settings_default_to_fast_and_reject_bad_planners(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(fastdrive.permissions, "root", return_value=Path(folder)):
+            self.assertEqual(fastdrive.settings(), {"engine": "fast", "provider": ""})
+            self.assertEqual(fastdrive.provider_spec("gpt-5.5"), "chatgpt:gpt-5.5")
+            fastdrive.save_settings(engine="classic", provider="anthropic:claude-sonnet-5-5")
+            self.assertEqual(fastdrive.settings()["engine"], "classic")
+            self.assertEqual(fastdrive.provider_spec("gpt-5.5"), "anthropic:claude-sonnet-5-5")
+            with self.assertRaises(ValueError):
+                fastdrive.save_settings(provider="sk-ant-api03-pasted-key-by-mistake")
+            self.assertEqual(oct(Path(folder, "fast-drive.json").stat().st_mode & 0o777), "0o600")
+
+    def test_missing_engine_is_a_clear_error(self):
+        brain = fastdrive.Brain(Path("/nonexistent"))
+        with patch.object(fastdrive, "saved_keys", return_value={}), \
+                self.assertRaises(RuntimeError):
+            brain.ensure("chatgpt:")
+
+
+@unittest.skipUnless((ENGINE / "AppRun").is_file(), "Freefall engine not installed")
+class RealBrain(unittest.TestCase):
+    """The installed brain with its offline fake model and a recording portal session."""
+    def test_instant_scroll_runs_through_the_portal_with_no_model(self):
+        from test_setup import Sandbox
+        brain = fastdrive.Brain(ENGINE)
+        events = []
+        with patch.object(fastdrive, "saved_keys", return_value={}), \
+                patch.object(fastdrive, "provider_spec", return_value="fake:demo"):
+            desktop = Sandbox()
+            desktop.monitor = lambda **_: None
+            desktop.arm = lambda: None
+            desktop.park = lambda: None
+            job = FastJob("scroll down", lambda kind, value: events.append((kind, value)))
+            job.brain = brain
+            job.desktop = desktop
+            try:
+                job.run()
+            finally:
+                brain.close()
+                desktop.close()
+        self.assertEqual(events[-1], ("finished", "Done."), events)
+        self.assertTrue(any(name == "NotifyPointerAxisDiscrete" for name, _ in desktop.events), desktop.events)
+        self.assertLess(job.timings["first_action"], 1.0, job.timings)
+
+    def test_a_client_without_the_owner_token_is_refused(self):
+        from websockets.sync.client import connect
+        from websockets.exceptions import ConnectionClosed
+        brain = fastdrive.Brain(ENGINE)
+        with patch.object(fastdrive, "saved_keys", return_value={}):
+            url, _ = brain.ensure("fake:demo")
+        try:
+            with connect(url) as ws:
+                ws.send(json.dumps({"type": "session.create",
+                                    "data": {"mode": "drive", "modes": ["drive"], "drive_consent": True}}))
+                with self.assertRaises(ConnectionClosed):
+                    ws.recv(timeout=5)
+        finally:
+            brain.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -10,13 +10,13 @@ from voice import check_device, command, listen, replacement
 
 class VoiceJob(Job):
     """Only start a replacement after the original worker and microphone have exited."""
-    def __init__(self, task, emit, voice):
+    def __init__(self, task, emit, voice, worker=Job):
         super().__init__(task, emit)
         self.voice = voice
         self.pending = ""
         self.ready = threading.Event()
         self.finished = threading.Event()
-        self.worker = Job(task, self.receive)
+        self.worker = worker(task, self.receive)
         self.steps = self.worker.steps
         self.worker.cancel = self.cancel
         self.outcome = ("failed", "The task ended unexpectedly.")
@@ -28,6 +28,9 @@ class VoiceJob(Job):
         if kind == "action":
             if not self.pending:
                 self.emit(kind, value)
+            return
+        if kind == "confirm":  # Fast Drive asks before a sensitive step; never swallow it
+            self.emit(kind, value)
             return
         if kind == "progress":
             if not self.pending:

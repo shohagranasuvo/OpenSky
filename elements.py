@@ -136,6 +136,61 @@ def snapshot(budget=0.4):
         return app, rows
 
 
+FOCUS_ROLES = {"password text": "secure", "combo box": "combobox", "terminal": "terminal",
+               "document text": "document", "document web": "document", "document frame": "document",
+               "push button": "button", "toggle button": "toggle", "check box": "checkbox",
+               "radio button": "radio", "menu item": "menuitem", "link": "link", "page tab": "tab",
+               "list item": "item", "tree item": "item", "table cell": "cell"}
+
+
+def focus_role(role, multi_line, name=""):
+    """An AT-SPI role in the words Freefall's safety gate reads (field, document, secure…)."""
+    if role in ("entry", "text", "spin button", "editbar", "paragraph"):
+        if "password" in name.lower():
+            return "secure"
+        return "document" if multi_line else "field"
+    return FOCUS_ROLES.get(role, role.replace(" ", ""))
+
+
+def focus(budget=0.25):
+    """The focused element of the active window as Freefall's client.state ax_focus:
+    {role, title, context?}. Never a field's value. None when nothing can be named."""
+    if not available():
+        return None
+    deadline = time.monotonic() + budget
+    try:
+        app, window = active_window()
+    except GLib.Error:
+        return None
+    if window is None:
+        return None
+    queue = [window]
+    seen = 0
+    while queue and time.monotonic() < deadline and seen < 1500:
+        element = queue.pop(0)
+        seen += 1
+        try:
+            state = states(element)
+            if state is None or not state.contains(Atspi.StateType.SHOWING):
+                continue
+            if state.contains(Atspi.StateType.FOCUSED):
+                role = element.get_role_name()
+                name = clean(element.get_name()) or clean(element.get_description())
+                parent, hops = element.get_parent(), 0
+                while not name and parent is not None and hops < 4:
+                    name, parent, hops = clean(parent.get_name()), parent.get_parent(), hops + 1
+                report = {"role": focus_role(role, state.contains(Atspi.StateType.MULTI_LINE), name),
+                          "title": name}
+                if window.get_role_name() in ("dialog", "alert", "file chooser"):
+                    report["context"] = clean(window.get_name())
+                return report
+            count = element.get_child_count()
+            queue.extend(element.get_child_at_index(i) for i in range(min(count, 200)))
+        except GLib.Error:
+            continue
+    return None
+
+
 def describe(app, rows):
     if not rows:
         return ""

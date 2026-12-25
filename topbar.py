@@ -118,7 +118,7 @@ def describe(status, live=False, waiting=0, sharing=False, activity="", elapsed=
 
 
 class TopBar:
-    def __init__(self, show, stop, cancel):
+    def __init__(self, show, stop, cancel, quit_all=None):
         self.child = None
         self.last = None
         self.display = None
@@ -142,6 +142,8 @@ class TopBar:
                     GLib.idle_add(cancel)
                 elif event.strip() == "stop":
                     GLib.idle_add(stop)
+                elif event.strip() == "quit" and quit_all:
+                    GLib.idle_add(quit_all)
             self.ready = False
             self.child.wait()
         threading.Thread(target=receive, daemon=True, name="opensky-indicator").start()
@@ -202,6 +204,10 @@ def run():
         row = Gtk.MenuItem(label=name)
         row.connect("activate", lambda _, code=event: send(code))
         menu.append(row)
+    menu.append(Gtk.SeparatorMenuItem())
+    quit_row = Gtk.MenuItem(label="Quit OpenSky (turn everything off)")
+    quit_row.connect("activate", lambda _: send("quit"))
+    menu.append(quit_row)
     menu.show_all()
     item.set_menu(menu)
     item.set_status(A.IndicatorStatus.ACTIVE)

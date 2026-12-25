@@ -20,6 +20,12 @@ Pick the spoken language next to the model. **English** or **বাংলা** s
 
 With an on-device model, recognized commands such as “open calculator”, “scroll down”, “cancel” and clear English instructions run immediately, with no cloud call. Bangla and unclear phrases are sent to OpenAI **as text only** for cleaning up and translation. Background chatter is dropped.
 
+## Fast Drive (Freefall brain)
+
+Drive now runs on the [Freefall](https://github.com/walidboulanouar/freefall) brain by default: OpenSky starts one private planner on your computer, streams changed frames from the screen you shared, and runs its steps through the same Ubuntu input permission. On OpenSky's nested-desktop benchmark it finished the same 7 tasks in 77.7 s instead of 131.5 s. Before a sensitive step (sending, deleting, a password) it stops and asks in the overlay; it never approves by itself.
+
+Change it under **Drive engine** (Fast or Classic). **API keys…** sets the planner: leave it empty to use your ChatGPT plan through Codex, or enter `vendor:model` and paste a key for Anthropic, OpenAI, Gemini, OpenRouter or DeepSeek. Keys stay in your login keyring. A Claude Pro plan is not an API key. The full roadmap is in [PLAN.md](PLAN.md).
+
 ## Speed and precise control
 
 Drive sends the current screen with your request, so the planner can act on its first turn instead of first asking to look. It can batch safe steps, such as clicking a field, typing and pressing Enter, into one action with a single result image. OpenSky also lists the active window's accessible controls (buttons, menus, tabs, fields) and activates them exactly by name, an approach adapted from Freefall's element tables. In OpenSky's nested-desktop benchmark this halved task time (88 s to 43 s for four tasks) and fixed misplaced clicks. Accessible control names from the active window are sent to Codex along with the screenshot. Password fields are never listed.

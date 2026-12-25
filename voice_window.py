@@ -22,6 +22,8 @@ from model_info import AUDIO_MODEL, DRIVE_MODEL, model_name, save_model, selecte
 import speech_models
 from online_voice import OnlineVoice, TRANSCRIBE, TRANSLATE
 from background import Job, ShortcutJob
+import fastdrive
+from fastdrive import FastJob
 from continuous import ContinuousVoice, control, MAX_WAIT, CORRECTION
 from conversation import Conversation
 from linux_engine import LinuxJob, MODES, ENGINE, PROVIDERS, validate
@@ -227,6 +229,18 @@ class Panel:
         self.voice_detail()
         self.drive_choice = self.model_choice_row("Planner", "drive")
         self.options.append(self.drive_choice)
+        engine_row = Gtk.Box(spacing=8)
+        engine_row.append(label("Drive engine"))
+        self.engine_picker = Gtk.DropDown.new_from_strings(["Fast (Freefall brain, live screen)",
+                                                            "Classic (Codex, one screenshot per step)"])
+        self.engine_picker.set_hexpand(True)
+        self.engine_picker.set_selected(0 if fastdrive.settings()["engine"] == "fast" else 1)
+        self.engine_picker.set_tooltip_text("Fast streams changed frames to a local planner and acts in under a "
+                                            "second when it can. Classic is the original engine.")
+        self.engine_picker.connect("notify::selected", self.set_engine)
+        engine_row.append(self.engine_picker)
+        engine_row.append(button("API keys…", self.keys_dialog))
+        self.options.append(engine_row)
         self.downloading = None
         self.automic = Gtk.CheckButton(label="Listen when OpenSky opens and run spoken commands")
         self.automic.set_active(permissions.auto_listen())
@@ -425,6 +439,22 @@ class Panel:
         status = "Switching tasks" if redirect else "Cancelled"
         self.indicate(status)
         GLib.timeout_add(1500, self.live_status, run, status)
+
+    def quit_all(self):
+        """Top bar Quit: stop listening, the task, dictation and screen sharing, then exit."""
+        if isinstance(self.online_request, ContinuousVoice):
+            self.online_request.stop.set()
+        if self.current is not None:
+            self.current.review = ""
+            self.current.confirmed_task = ""
+        self.overlay.idle()
+        if not self.close():  # close() stops each activity and finishes closing when it ends
+            self.window.close()
+            self.window.get_application().quit()
+        else:
+            # Never hang on a stuck worker: leave after a few seconds regardless.
+            GLib.timeout_add_seconds(6, lambda: self.window.get_application().quit() or False)
+        return False
 
     def bar_stop(self):
         if isinstance(self.online_request, ContinuousVoice):
@@ -783,6 +813,86 @@ class Panel:
         box.append(button("Clear recent tasks", clear))
         dialog.present()
 
+    def set_engine(self, picker, _param):
+        engine = "fast" if picker.get_selected() == 0 else "classic"
+        try:
+            fastdrive.save_settings(engine=engine)
+        except (OSError, ValueError) as exc:
+            self.message.set_text(str(exc))
+            return
+        if engine == "fast" and not fastdrive.BRAIN.available():
+            self.message.set_text("Fast Drive needs the Freefall engine: run ./install-engine.sh. Classic is used until then.")
+        else:
+            self.message.set_text("Drive uses the " + ("Fast" if engine == "fast" else "Classic") + " engine.")
+
+    def keys_dialog(self):
+        """Planner and API keys. Keys go to the login keyring and only to the local planner process."""
+        dialog = Gtk.Window(title="Planner and API keys", transient_for=self.window, modal=True)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                      margin_top=22, margin_bottom=22, margin_start=22, margin_end=22)
+        dialog.set_child(box)
+        box.append(label("Fast Drive planner", "heading"))
+        box.append(label("Leave empty to use your ChatGPT plan through Codex (no key needed) with the "
+                         "Planner model above. A Claude Pro or Max plan is not an API key: Anthropic "
+                         "needs a key from console.anthropic.com."))
+        planner = Gtk.Entry(placeholder_text="vendor:model, e.g. anthropic:claude-sonnet-5-5", hexpand=True)
+        planner.set_text(fastdrive.settings()["provider"])
+        box.append(planner)
+        info = label("")
+        names = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google Gemini",
+                 "openrouter": "OpenRouter", "deepseek": "DeepSeek"}
+        grid = Gtk.Grid(column_spacing=8, row_spacing=8)
+        entries, states = {}, {}
+        for row, (vendor, name) in enumerate(names.items()):
+            grid.attach(label(name), 0, row, 1, 1)
+            entry = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True)
+            entry.set_property("placeholder-text", "Paste key to save")
+            entries[vendor] = entry
+            grid.attach(entry, 1, row, 1, 1)
+            states[vendor] = label("…")
+            grid.attach(states[vendor], 2, row, 1, 1)
+            def forget(vendor=vendor):
+                threading.Thread(target=lambda: (fastdrive.clear_key(vendor), fastdrive.BRAIN.forget_keys(),
+                                                 GLib.idle_add(states[vendor].set_text, "Not set")),
+                                 daemon=True).start()
+            grid.attach(button("Remove", forget), 3, row, 1, 1)
+        box.append(label("API keys", "heading"))
+        box.append(grid)
+        box.append(info)
+
+        def show_saved():
+            found = fastdrive.saved_keys(timeout=5)
+            for vendor, env in fastdrive.KEYS.items():
+                GLib.idle_add(states[vendor].set_text, "Saved" if env in found else "Not set")
+        threading.Thread(target=show_saved, daemon=True).start()
+
+        def save():
+            spec = planner.get_text().strip()
+            values = {v: e.get_text() for v, e in entries.items() if e.get_text().strip()}
+            try:
+                fastdrive.save_settings(provider=spec)
+            except (OSError, ValueError) as exc:
+                info.set_text(str(exc))
+                return
+            def store():
+                problems = []
+                for vendor, value in values.items():
+                    try:
+                        fastdrive.save_key(vendor, value)
+                        GLib.idle_add(states[vendor].set_text, "Saved")
+                    except Exception as exc:  # locked keyring, bad paste
+                        problems.append(f"{names[vendor]}: {exc}")
+                fastdrive.BRAIN.forget_keys()
+                GLib.idle_add(info.set_text, "; ".join(problems) or "Saved. The planner restarts on the next task.")
+            for entry in entries.values():
+                entry.set_text("")
+            threading.Thread(target=store, daemon=True).start()
+        actions = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        actions.append(button("Close", dialog.close))
+        actions.append(button("Save", save, "suggested-action"))
+        box.append(actions)
+        dialog.present()
+
     def permissions_dialog(self):
         dialog = Gtk.Window(title="Sharing permissions", transient_for=self.window, modal=True)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
@@ -956,7 +1066,8 @@ class Panel:
         elif quick:
             job = ShortcutJob(text, emit, quick, voice)
         else:
-            job = VoiceJob(text, emit, voice) if voice else Job(text, emit, history)
+            engine = FastJob if fastdrive.settings()["engine"] == "fast" and fastdrive.BRAIN.available() else Job
+            job = VoiceJob(text, emit, voice, engine) if voice else engine(text, emit, history)
         if isinstance(voice, OnlineVoice):
             voice.session = session
         if isinstance(job, VoiceJob):
@@ -1007,6 +1118,17 @@ class Panel:
         if kind == "action":
             if not job.cancel.is_set() and not job.pause.is_set():
                 self.overlay.action(*value)
+            return False
+        if kind == "confirm":
+            if not job.cancel.is_set():
+                self.overlay.approval("confirm", f"Allow OpenSky to {value['summary'] or 'do this step'}?",
+                                      "Fast Drive stopped before a sensitive step. Approve lets it do exactly "
+                                      "this once. Reject skips it. Cancel stops the task.")
+                self.indicate("Review step")
+                self.title.set_text("Allow this step?")
+                self.log.set_text(value["summary"] or "A sensitive step")
+                self.scroll.get_vadjustment().set_value(0)
+                self.surface()
             return False
         if kind == "consent":
             self.overlay.approval("access", "Allow this recipient for future tasks?", value)
@@ -2078,6 +2200,17 @@ class Panel:
                 return stale
             hub.resolve(action, "Allowed." if action == "approve" else "Declined.")
             self.toggle_pause() if action == "approve" else self.stop_job()
+        elif kind == "confirm":
+            worker = job.worker if isinstance(job, VoiceJob) else job
+            if not isinstance(worker, FastJob) or not worker.pending_confirm or job.cancel.is_set():
+                return stale
+            if action == "cancel":
+                hub.resolve("cancel", "Task stopped.")
+                self.stop_job()
+                return True, ""
+            hub.resolve(action, "Approved once." if action == "approve" else "Skipped.")
+            worker.answer(worker.pending_confirm["id"], action == "approve")
+            self.title.set_text("Working…")
         elif kind == "switch":
             if not isinstance(job, VoiceJob) or not job.pending:
                 return stale
@@ -2134,7 +2267,12 @@ class Panel:
             return True, "Queued." if self.job else "Sent."
         if self.current is not None or run is not None or self.dictation or self.requesting:
             return False, "Finish the current voice request first."
-        if self.overlay.pending():
+        pending = self.overlay.pending()
+        if pending and pending["kind"] == "confirm" and self.job:
+            # A new instruction answers Fast Drive's question with "no, do this instead".
+            self.answer_approval(pending, "reject")
+            pending = self.overlay.pending()
+        if pending:
             return False, "Answer the waiting request first."
         if self.job:
             if isinstance(self.job, LinuxJob) or self.job.cancel.is_set():
@@ -2222,14 +2360,18 @@ def main():
         if not application.get_windows():
             application.panel = Panel(application)
             panel = application.panel
-            panel.bar = topbar.TopBar(panel.window.present, panel.bar_stop, panel.bar_cancel)
+            panel.bar = topbar.TopBar(panel.window.present, panel.bar_stop, panel.bar_cancel, panel.quit_all)
             panel.overlay_window = start_overlay_window(panel.overlay)
             panel.indicate()
             GLib.idle_add(panel.listen_on_open)
+            if fastdrive.settings()["engine"] == "fast" and fastdrive.BRAIN.available():
+                spec = fastdrive.provider_spec(panel.selected_drive_model or DRIVE_MODEL)
+                threading.Thread(target=fastdrive.warm, args=(spec,), daemon=True, name="opensky-brain").start()
 
             def shutdown(*_):
                 panel.bar.close()
                 panel.overlay.close()
+                fastdrive.BRAIN.close()
                 if panel.overlay_window and panel.overlay_window.poll() is None:
                     panel.overlay_window.terminate()
             application.connect("shutdown", shutdown)

@@ -241,6 +241,44 @@ class TopBarPipe(unittest.TestCase):
         self.assertIn("False [1]", result.stderr)
 
 
+class QuitAll(unittest.TestCase):
+    """Top bar Quit turns everything off, then exits."""
+    def panel(self, busy):
+        from unittest.mock import Mock
+        import threading
+        from continuous import ContinuousVoice
+        from voice_window import Panel
+        run = Mock(spec=ContinuousVoice)
+        run.stop = threading.Event()
+        panel = Mock(online_request=run, current=None)
+        panel.close.return_value = busy
+        return panel, run, Panel
+
+    def test_idle_quit_stops_listening_and_exits(self):
+        panel, run, Panel = self.panel(busy=False)
+        Panel.quit_all(panel)
+        self.assertTrue(run.stop.is_set())
+        panel.close.assert_called_once()
+        panel.window.get_application.return_value.quit.assert_called_once()
+
+    def test_busy_quit_waits_for_cleanup_but_never_hangs(self):
+        from unittest.mock import patch
+        panel, run, Panel = self.panel(busy=True)
+        with patch("voice_window.GLib.timeout_add_seconds") as later:
+            Panel.quit_all(panel)
+        self.assertTrue(run.stop.is_set())
+        panel.window.get_application.return_value.quit.assert_not_called()
+        seconds, callback = later.call_args[0]
+        self.assertLessEqual(seconds, 10)
+        callback()
+        panel.window.get_application.return_value.quit.assert_called_once()
+
+    def test_menu_quit_reaches_opensky(self):
+        source = Path(__file__).with_name("topbar.py").read_text()
+        self.assertIn('send("quit")', source)
+        self.assertIn('event.strip() == "quit"', source)
+
+
 class LateTakeover(unittest.TestCase):
     """Fake input devices that behave like evdev: each open starts with no queued events."""
     def setUp(self):

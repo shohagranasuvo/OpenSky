@@ -1,7 +1,8 @@
 """End to end: real OpenSky window code, real Codex Drive tasks, real overlay extension,
 all on a disposable nested GNOME Shell. Drives the overlay like a user (clicks, typing).
 
-    bench/isolated.sh bench/overlay_e2e.py
+    bench/isolated.sh bench/overlay_e2e.py                    # Drive on the Fast engine
+    bench/isolated.sh bench/overlay_e2e.py --engine classic   # the original Codex engine
 
 Uses your Codex account. Never touches your own desktop, documents or settings.
 """
@@ -41,6 +42,11 @@ def main():
     gi.require_version("Gtk", "4.0")
     from gi.repository import GLib, Gtk
     import voice_window
+    import fastdrive
+    engine = sys.argv[sys.argv.index("--engine") + 1] if "--engine" in sys.argv else "fast"
+    fastdrive.save_settings(engine=engine)  # throwaway state folder (bench/isolated.sh)
+    # The engine lives in the real data folder, not the throwaway one.
+    fastdrive.BRAIN = fastdrive.Brain(Path.home() / ".local/share/opensky-engines/freefall-v0.3.1")
 
     app = Gtk.Application(application_id="org.opensky.Voice")
     state = {"panel": None, "events": []}
@@ -122,7 +128,21 @@ def main():
             check("real tool activity shown", action, action and action["message"])
             check("capsule shows the live step", has("Working") or has("Thinking"))
             check("main window minimized while working", on_main(lambda: not panel.window.is_active()))
-            done = wait_event({"task.completed", "task.failed", "task.cancelled"}, since, 120)
+            # Fast Drive asks before typing spaced text right after a click (Freefall's gate
+            # cannot know the click focused a field): approve in the overlay like a user.
+            prompts, start = 0, since
+            while True:
+                done = wait_event({"task.completed", "task.failed", "task.cancelled", "approval.required"}, start, 120)
+                if not done or done["type"] != "approval.required" or prompts >= 3:
+                    break
+                prompts += 1
+                time.sleep(1)
+                start = mark()
+                click("Approve", eye)
+            print(f"  note: {prompts} safety prompt(s) approved during the first task")
+            if not (done and done["type"] == "task.completed"):
+                for event in state["events"][since:][-14:]:
+                    print("    overlay:", event["type"], str(event.get("message", ""))[:140])
             check("task completes and overlay says so", done and done["type"] == "task.completed",
                   done and done["message"])
             reply = [e for e in state["events"][since:] if e["type"] == "assistant.message"]
@@ -135,6 +155,13 @@ def main():
             since = run_task(panel, "Close the text editor window and discard the unsaved changes.")
             approval = wait_event({"approval.required"}, since, 120)
             check("sensitive action asks for approval", approval, approval and approval["message"])
+            if not approval:
+                for event in state["events"][since:][-12:]:
+                    print("    overlay:", event["type"], str(event.get("message", ""))[:120])
+                job = on_main(lambda: panel.job or panel.paused_job)
+                worker = getattr(job, "worker", job)
+                for line in getattr(worker, "lines", []):
+                    print("    line:", line)
             if approval:
                 time.sleep(1)
                 shot(eye, "2-approval")
@@ -144,11 +171,26 @@ def main():
                 click("Approve", eye)
                 resolved = wait_event({"approval.resolved"}, since, 10)
                 check("Approve click resolves the request", resolved and resolved.get("outcome") == "approve")
-                done = wait_event({"task.completed", "task.failed"}, after, 120)
+                more = 0
+                while True:  # Fast Drive asks before each sensitive line (Ctrl+W, then Alt+F4)
+                    done = wait_event({"task.completed", "task.failed", "approval.required"}, after, 120)
+                    if not done or done["type"] != "approval.required" or more >= 3:
+                        break
+                    more += 1
+                    time.sleep(1)
+                    after = mark()
+                    click("Approve", eye)
+                print(f"  note: {more} more prompt(s) approved after the first")
                 time.sleep(1)
                 shot(eye, "2-after")
                 check("approved action ran exactly once (editor closed)", editor.poll() is not None)
                 print(f"  note: task then ended as {done and done['type']}: {done and done['message']}")
+                if not done:
+                    job = on_main(lambda: panel.job or panel.paused_job)
+                    worker = getattr(job, "worker", job)
+                    print("    lines:", getattr(worker, "lines", None), "timings:", getattr(worker, "timings", None))
+                    for event in state["events"][after:][-8:]:
+                        print("    overlay:", event["type"], str(event.get("message", ""))[:120])
 
             # 3. Stop from the overlay cancels the real agent.
             if on_main(lambda: panel.grant) is None:
@@ -158,7 +200,8 @@ def main():
             editor = shell.launch("gnome-text-editor", "--new-window")
             time.sleep(4)
             since = run_task(panel, LONG)
-            check("long task started", wait_event({"action.started"}, since, 60))
+            # Fast Drive may first ask before typing line breaks: a prompt means it started.
+            check("long task started", wait_event({"action.started", "approval.required"}, since, 60))
             expand(eye)
             pressed = click("Stop now", eye)
             stopped = wait_event({"task.cancelled"}, since, 15)
@@ -174,7 +217,7 @@ def main():
                 desk.start()
                 on_main(lambda: panel.hold_access(desk))
             since = run_task(panel, LONG)
-            wait_event({"action.started"}, since, 60)
+            wait_event({"action.started", "approval.required"}, since, 60)
             expand(eye)
             if click("Instruction for OpenSky", eye, roles=None):
                 time.sleep(.4)

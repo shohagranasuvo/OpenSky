@@ -145,6 +145,7 @@ The tests use simulated desktop input and generated frames. The offline demo tes
 ```bash
 bench/isolated.sh bench/run_drive.py            # all cases
 bench/isolated.sh bench/run_drive.py calc menu  # selected cases
+bench/isolated.sh bench/run_drive.py --engine fast            # Fast Drive (Freefall brain)
 ```
 
 Results, raw planner events and final screenshots go to `bench/results/`.
