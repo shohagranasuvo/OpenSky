@@ -14,6 +14,7 @@ import threading
 import time
 
 from background import Job
+from permissions import engine_home
 
 ENGINE = Path(os.environ.get("XDG_DATA_HOME") or Path.home()/".local/share") / "opensky-engines/freefall-v0.3.1/AppRun"
 MODES = ("drive", "guide", "dry-run", "background", "demo")
@@ -138,8 +139,9 @@ class LinuxJob(Job):
                     args += ["--private", self.target]
                 if demo:
                     args += ["--fake"]
-                # Never retain a portal restore token or consent record between tasks.
-                env["HOME"] = tmp
+                # Keep upstream recipient consent and source-specific restore grants.
+                # Never mix them with standalone Freefall or Drive state.
+                env["HOME"] = tmp if demo else str(engine_home())
                 master, slave = pty.openpty()
                 try:
                     client = subprocess.Popen(args + ["--text", "demo" if demo else self.task],

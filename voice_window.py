@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from interrupt import shortcut, subscribe_stop
 from portal import Session
+import permissions
 from background import Job
 from linux_engine import LinuxJob, MODES, ENGINE, PROVIDERS, validate
 from voice_control import VoiceJob
@@ -90,6 +91,8 @@ class Panel:
         header.append(self.state)
         self.history_button = icon("document-open-recent-symbolic", "Recent tasks", self.history)
         header.append(self.history_button)
+        self.access_settings = icon("preferences-system-symbolic", "Sharing permissions", self.permissions_dialog)
+        header.append(self.access_settings)
         self.release = button("End sharing", self.end_access)
         self.release.set_visible(False)
         header.append(self.release)
@@ -191,7 +194,7 @@ class Panel:
         self.disclosure = centered("Voice mode listens for corrections during tasks and for 15 seconds after YouTube tasks. "
                                    "Nearby audio can trigger commands.", "note")
         self.tray.append(self.disclosure)
-        self.scope = centered("Both modes let Codex see the selected screen and use your mouse and keyboard for one task. Hide private content first.", "note")
+        self.scope = centered("Codex can see the screen and control input during tasks. OpenSky remembers access where supported. End sharing anytime.", "note")
         self.tray.append(self.scope)
         actions = Gtk.Box(spacing=10, homogeneous=True)
         self.primary = button("Desktop + microphone", self.activate, "suggested-action")
@@ -257,15 +260,15 @@ class Panel:
             self.send.set_icon_name("go-up-symbolic")
         self.send.set_hexpand(n == 4)
         self.message.set_text([
-            "Type a task or choose voice. Ubuntu asks before sharing.",
+            "Type a task or choose voice. Ubuntu may ask on first use.",
             "Explain what’s on screen without clicking or typing.",
             "Preview a plan without sending mouse or keyboard input.",
             "Work inside one running app through Linux accessibility.",
             "Test a simulated desktop without a microphone, account or screen access."
         ][n])
-        self.footer.set_text("Codex can see and control the screen you approve" if not n else
+        self.footer.set_text("Drive remembers access · Ctrl+Alt+X ends sharing" if not n else
                              "Offline · simulated screen" if n == 4 else
-                             "Freefall for Linux  ·  Review the sharing request before continuing")
+                             "Freefall for Linux  ·  Approved recipients are remembered")
         self.title.set_text("How can I help?" if n != 4 else "Try OpenSky")
         if n and not ENGINE.is_file():
             self.message.set_text("Install additional modes with ./install-engine.sh in the OpenSky folder.")
@@ -300,6 +303,44 @@ class Panel:
         box.append(button("Clear recent tasks", clear))
         dialog.present()
 
+    def permissions_dialog(self):
+        dialog = Gtk.Window(title="Sharing permissions", transient_for=self.window, modal=True)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
+                      margin_top=22, margin_bottom=22, margin_start=22, margin_end=22)
+        dialog.set_child(box)
+        box.append(label("Remembered access", "heading"))
+        box.append(label("Drive reuses your shared screen between tasks for up to 5 idle minutes or "
+                         "30 minutes total. Ubuntu may remember the selection across sessions. "
+                         "Ctrl+Alt+X ends the current session."))
+        box.append(label("Guide, Dry Run and Background remember approved recipients and screen choices "
+                         "separately from Drive. The microphone starts only when you ask."))
+        info = label("Forgetting closes idle sharing and removes OpenSky’s saved grants. "
+                     "The next task will ask again.")
+        box.append(info)
+        def clear():
+            if self.job or self.requesting or self.current or self.dictation:
+                info.set_text("Stop the active task or voice session first.")
+                return
+            if self.grant:
+                self.end_access()
+            try:
+                permissions.forget()
+            except OSError:
+                info.set_text("Could not clear saved access. Check the OpenSky state folder.")
+                return
+            self.message.set_text("Saved permissions cleared. The next task will ask again.")
+            dialog.close()
+        box.append(button("Forget permissions", clear, "destructive-action"))
+        box.append(button("Close", dialog.close))
+        dialog.present()
+
+    def hold_access(self, session):
+        self.grant = session
+        self.release.set_visible(True)
+        self.connect_button.set_visible(False)
+        self.state.set_text("Sharing · Mic off")
+        GLib.timeout_add(400, self.check_access, session)
+
     def end_access(self):
         if self.grant:
             session, self.grant = self.grant, None
@@ -308,7 +349,9 @@ class Panel:
         self.connect_button.set_visible(self.mode.get_selected()==0)
         self.state.set_text("Mic off")
         self.desktop_only.set_visible(self.tray.get_visible() and self.language.get_selected() == 0 and not self.dictation)
-        self.message.set_text("Sharing ended. Send a task to request access again.")
+        if self.activity.get_visible():
+            self.footer.set_text("Sharing ended")
+        self.message.set_text("Sharing ended. Saved access can be reused on your next task.")
 
     def check_access(self, session):
         if session is not self.grant:
@@ -325,12 +368,13 @@ class Panel:
             if not shortcut():
                 raise RuntimeError("Stop shortcut missing. Run ./install.sh again.")
             session = Session()
+            session.remember = True
         except Exception as exc:
             self.message.set_text(str(exc))
             return
-        self.idle("Select one monitor and allow keyboard and mouse control in Ubuntu.")
+        self.idle("Use the Ubuntu screen picker if prompted.")
         self.requesting = session
-        self.title.set_text("Waiting for Ubuntu")
+        self.title.set_text("Connecting to Ubuntu…")
         self.text_panel.set_visible(False)
         self.footer.set_text("Ctrl+Alt+X cancels the request")
         def connect():
@@ -358,9 +402,7 @@ class Panel:
                 self.start_job(*pending)
             else:
                 self.idle("Desktop connected. Type a task or choose voice.")
-                self.state.set_text("Sharing · Mic off")
-                self.release.set_visible(True)
-                GLib.timeout_add(400, self.check_access, session)
+                self.hold_access(session)
         return False
 
     def start_job(self, text, history=(), voice=None):
@@ -403,6 +445,7 @@ class Panel:
         if voice:
             self.footer.set_text("Say “stop”, “pause” or “switch to Facebook”  ·  Ctrl+Alt+X stops")
         (job.worker if voice else job).desktop = session
+        self.access_settings.set_sensitive(False)
         self.job = job
         self.started = time.monotonic()
         self.subscription = subscribe_stop(self.window.get_application().get_dbus_connection(), job.cancel)
@@ -428,11 +471,11 @@ class Panel:
         if kind == "consent":
             if not job.cancel.is_set():
                 self.title.set_text("Allow sharing?")
-                self.message.set_text("Review the recipient before sharing. Stop to decline.")
+                self.message.set_text("Allow this recipient for future tasks, or stop to decline.")
                 self.log.set_text(value)
                 self.scroll.get_vadjustment().set_value(0)
                 self.pause_button.set_visible(True)
-                self.pause_button.set_label("Allow this task")
+                self.pause_button.set_label("Allow & remember")
                 self.window.present()
             return False
         if kind == "follow":
@@ -466,6 +509,14 @@ class Panel:
             return False
         self.window.get_application().get_dbus_connection().signal_unsubscribe(self.subscription)
         self.job = None
+        self.access_settings.set_sensitive(True)
+        worker = job.worker if isinstance(job, VoiceJob) else job
+        session, worker.returned = worker.returned, None
+        if session:
+            if self.closing or job.cancel.is_set() or session.expired():
+                session.close()
+            else:
+                self.hold_access(session)
         if self.closing:
             self.window.close()
             return False
@@ -483,8 +534,8 @@ class Panel:
                  "failed": "Task interrupted"}[kind]
         self.title.set_text(title)
         self.message.set_text("")
-        self.state.set_text("Mic off")
-        self.footer.set_text("OpenSky")
+        self.state.set_text("Sharing · Mic off" if self.grant else "Mic off")
+        self.footer.set_text("Sharing stays connected for your next task" if self.grant else "OpenSky")
         self.log.set_text(value)
         self.scroll.get_vadjustment().set_value(0)
         self.pause_button.set_sensitive(True)
@@ -493,7 +544,7 @@ class Panel:
         if kind == "paused":
             self.paused_job = job
             self.pause_button.set_label("Resume")
-            self.footer.set_text("Sharing ended. Resume only when you are ready.")
+            self.footer.set_text("Sharing connected · Input paused" if self.grant else "Sharing ended. Resume only when you are ready.")
         else:
             self.pause_button.set_label("New task")
             self.stop_button.set_label("Edit request")
@@ -529,6 +580,8 @@ class Panel:
             self.pause_button.set_sensitive(False)
             self.message.set_text("Stopping…")
         elif self.paused_job:
+            if self.grant:
+                self.end_access()
             self.paused_job = None
             self.idle("Task stopped. Completed actions were not undone.")
         else:
@@ -702,6 +755,7 @@ class Panel:
             return
         self.language.set_visible(False)
         run.transfer = True
+        run.session.remember = True
         if self.grant:
             run.session, self.grant = self.grant, None
             self.release.set_visible(False)

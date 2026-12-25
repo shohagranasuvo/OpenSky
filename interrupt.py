@@ -79,9 +79,16 @@ class Takeover:
     """Wait only for readability. Never read, decode, store or grab device events."""
     def __init__(self, closed, paused):
         self.closed, self.paused = closed, paused
+        self.disarmed = threading.Event()
         self.ready = threading.Event()
         self.devices = 0
         self.thread = threading.Thread(target=self._watch, daemon=True, name="manual-takeover")
+
+    def disarm(self):
+        self.disarmed.set()
+        self.thread.join(timeout=1)
+        if self.thread.is_alive():
+            self.closed.set()
 
     def arm(self):
         self.thread.start()
@@ -107,7 +114,7 @@ class Takeover:
             if not self.devices:
                 return
             next_scan = time.monotonic() + 1
-            while not (self.closed.is_set() or self.paused.is_set()):
+            while not (self.closed.is_set() or self.paused.is_set() or self.disarmed.is_set()):
                 if poll.poll(60):
                     self.paused.set()
                     break
@@ -116,7 +123,7 @@ class Takeover:
                         self.paused.set()
                         break
                     next_scan = time.monotonic() + 1
-        if self.paused.is_set() and not self.closed.is_set():
+        if self.paused.is_set() and not self.closed.is_set() and not self.disarmed.is_set():
             if os.environ.get("OPENSKY_CONTROL"):
                 inform("Task paused. Open OpenSky to resume or stop.")
                 return

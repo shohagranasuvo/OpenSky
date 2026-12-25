@@ -64,7 +64,10 @@ def bridge(directory, session, job):
         try:
             yield
         finally:
-            session.closed.set()
+            if session.remember and not job.cancel.is_set() and not session.expired():
+                session.park()
+            else:
+                session.closed.set()
             host.shutdown()
             worker.join()
             server.current = None

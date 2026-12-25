@@ -64,7 +64,7 @@ The installer downloads the Freefall v0.3.1 Linux AppImage, verifies its SHA-256
 1. Pick **Offline demo** and click **Run offline demo** to verify the runtime.
 2. Try **Guide**. Leave **ChatGPT** and **Default model** selected if you already signed in to Codex. Other providers require an available local model or credentials configured in the app's environment. Enter just the model name, such as `gemma3` for Ollama. The provider may charge for requests.
 3. For **Background**, start the target application and enter its process name or `pid:1234`, replacing 1234 with its actual process ID. Choose that same window when Ubuntu asks. Background requires AT-SPI accessibility support. Guide and Dry Run can optionally use this private window selection.
-4. Check the recipient named by the Linux client and choose **Allow this task** or **Stop**. Stop also cancels a running job. Drive's pause and resume controls do not apply to these modes.
+4. Check the recipient named by the Linux client and choose **Allow & remember** or **Stop**. Stop also cancels a running job. Drive's pause and resume controls do not apply to these modes.
 
 The optional CLI is available through `./OpenSky --engine --help`. Some upstream CLI commands are platform specific. Use the GTK controls for Linux desktop interaction.
 
@@ -75,6 +75,15 @@ The optional CLI is available through `./OpenSky --engine --help`. Some upstream
 ```
 
 This downloads and verifies the multilingual Whisper base model (about 141 MiB). Click the microphone, choose Bengali, Hindi, Spanish, French, German, Portuguese, Italian, Arabic, Chinese, Japanese, Korean or Russian and start the microphone. Wait for **Mic on**, speak and review the text. It does not run until you submit it. English dictation uses the included English model. Local English commands continue to work without this download.
+
+## Remembering permissions
+
+After the first approval, the GTK app reuses the Drive connection and requests a replacement token from Ubuntu each time it reconnects. It never retries a declined dialog automatically. The standalone MCP server and connection checker keep their original, temporary behavior.
+
+- To stop now, use **End sharing** or **Ctrl+Alt+X**.
+- To remove remembered permissions, stop the task and choose the settings icon → **Forget permissions**. This clears OpenSky's local state, not the separate standalone Freefall app.
+- The private state folder is `$XDG_STATE_HOME/opensky-access` or `~/.local/state/opensky-access`. Keep it private. Never share or commit its contents.
+- The microphone is separate. Selecting a microphone starts listening only when you explicitly start voice control or dictation.
 
 ## Troubleshooting
 
@@ -101,7 +110,7 @@ git pull --ff-only
 From the checkout, run these tests without opening your microphone or sharing your actual desktop.
 
 ```bash
-for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py test_engine.py; do
+for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py test_engine.py test_permissions.py; do
   .venv/bin/python -I "$suite" || break
 done
 ```
@@ -110,7 +119,7 @@ The tests use simulated desktop input and generated frames. The offline demo tes
 
 ## Remove OpenSky
 
-End sharing and close the app. Check that the launchers below belong to this checkout. From the project folder, remove the shortcut only if no other integration uses it.
+Use **Forget permissions** before closing the app. Check that the launchers below belong to this checkout. From the project folder, remove the shortcut only if no other integration uses it.
 
 ```bash
 .venv/bin/python -I interrupt.py remove

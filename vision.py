@@ -94,6 +94,7 @@ class Observer:
     """Sample at ~7 Hz and read settled screens asynchronously, even between calls."""
     def __init__(self, capture, native, closed):
         self.capture, self.native, self.closed = capture, native, closed
+        self.stopped = threading.Event()
         self.lock = threading.Condition()
         self.revision = self.read_revision = 0
         self.last_change = self.last_read = self.last_attempt = 0.0
@@ -107,19 +108,21 @@ class Observer:
             t.start()
 
     def close(self):
-        self.closed.set()
+        self.stopped.set()
         with self.lock:
             self.lock.notify_all()
         for worker in self.workers:
             if worker.is_alive():
                 worker.join(timeout=0.6)
+                if worker.is_alive():
+                    self.closed.set()
         with self.lock:
             self.lines = self.added = ()
 
     def _frames(self):
         previous = stamp = None
         try:
-            while not self.closed.is_set():
+            while not (self.closed.is_set() or self.stopped.is_set()):
                 sample, size = self.capture.sample()
                 if size != self.native:
                     self.closed.set()
@@ -138,7 +141,7 @@ class Observer:
                             self.last_change = time.monotonic()
                             self.lock.notify_all()
                 del sample, buf
-                self.closed.wait(TICK)
+                self.stopped.wait(TICK)
         except Exception:
             # Do not keep typing against a disconnected or stale video source.
             self.closed.set()
@@ -147,7 +150,7 @@ class Observer:
                 self.lock.notify_all()
 
     def _text(self):
-        while not self.closed.is_set():
+        while not (self.closed.is_set() or self.stopped.is_set()):
             with self.lock:
                 now = time.monotonic()
                 if (self.revision == self.read_revision or now-self.last_attempt < 0.65 or
@@ -159,7 +162,7 @@ class Observer:
                 sample, size = self.capture.sample()
                 image = self.capture.frame(sample, size)
                 del sample
-                result = recognize(image, self.closed)
+                result = recognize(image, self.stopped)
                 del image
                 error = None
             except Exception:
@@ -178,7 +181,7 @@ class Observer:
         end = time.monotonic() + timeout
         needle = " ".join(target.casefold().split())
         with self.lock:
-            while not self.closed.is_set():
+            while not (self.closed.is_set() or self.stopped.is_set()):
                 matches = [line for line in self.lines if needle in line.text.casefold()]
                 n = self.read_revision if needle else self.revision
                 ready = (after is None or n > after) and (bool(matches) if needle else n > 0)

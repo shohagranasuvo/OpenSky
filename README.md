@@ -42,9 +42,9 @@ These screenshots use example tasks and simulated screen access. They show the i
 
 ## Pause, stop or change your mind
 
-- **Pause** or move the mouse during a Drive task to take over. OpenSky ends that run. **Resume** asks for fresh access and sends the previous request and recent progress so Codex can check what already happened.
+- **Pause** or move the mouse during a Drive task to take over. OpenSky ends that run. **Resume** checks the current screen and sends the previous request and recent progress so Codex can check what already happened.
 - **Stop** cancels the current run. It cannot undo actions already taken.
-- **Switch by voice** during a confirmed spoken task. For example, say “Open Brave and play YouTube”, confirm, then say “FB” or “switch to Facebook”. The old worker stops. Review the proposed switch and say **confirm** within 20 seconds. The new request asks Codex to pause the relevant video and open Facebook. Ubuntu may ask for access again. Cancel or silence leaves an interrupted task paused.
+- **Switch by voice** during a confirmed spoken task. For example, say “Open Brave and play YouTube”, confirm, then say “FB” or “switch to Facebook”. The old worker stops. Review the proposed switch and say **confirm** within 20 seconds. The new request asks Codex to pause the relevant video and open Facebook. OpenSky reuses your existing grant if available. Cancel or silence leaves an interrupted task paused.
 - After a YouTube voice task finishes, a 15-second countdown gives you time to change your mind. Choose **Finish listening** to end it early. Text tasks leave the microphone off.
 
 ## What can I say?
@@ -62,11 +62,17 @@ These screenshots use example tasks and simulated screen access. They show the i
 
 ## Permissions and privacy
 
+**Approve Drive once.** Choose one screen and allow keyboard and pointer control in Ubuntu. After a successful or paused task, OpenSky keeps the connection open while the sharing indicator is visible. The previous task's input channel, activity watcher and text recognition stop. Starting another task requires a new screen check. The connection ends after 5 idle minutes or 30 minutes total, or when you end sharing, change modes, lock the desktop or exit.
+
+**End sharing** and **Ctrl+Alt+X** stop current access. For a different monitor or a clean start, use the settings icon → **Sharing permissions** → **Forget permissions**. This closes idle sharing and deletes saved OpenSky grants, including Freefall recipient choices. It does not change unrelated system permissions.
+
+OpenSky asks Ubuntu to remember the screen selection across launches using the [RemoteDesktop portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html). If Ubuntu does not issue a token, the monitor changes or access is revoked, the picker may return. Freefall modes have separate screen and recipient approvals. A new provider or private app can prompt again. PID-based selections are never remembered.
+
 Opening the window starts no capture. You decide whether to share. **Desktop only** never needs microphone access. In voice mode, the microphone starts after approval. Local speech recognition uses Silero VAD, Vosk and Whisper. OpenSky does not save recordings.
 
 The entire chosen monitor is visible. Input goes to the focused window, which can be on another display. Keep credentials and private information out of view. Handle sign-in and permission prompts yourself.
 
-For an approved Drive task, OpenSky passes your request, requested screenshots and recognized text to Codex. Account limits and data settings apply. The app uses a temporary local socket and grants only that task’s screen observation and input tools. The background agent cannot start or resume a new sharing session through that socket. The grant ends with the run, on revocation, after 5 idle minutes or after 30 minutes total. New tasks can require new approval. The app leaves your global Codex configuration unchanged.
+For an approved Drive task, OpenSky passes your request, requested screenshots and recognized text to Codex. Account limits and data settings apply. The app uses a temporary local socket and grants only that task’s screen observation and input tools. The background agent cannot start or resume a new sharing session through that socket. Each task loses its connection when it ends. The desktop session can stay connected for the next task. The app leaves your global Codex configuration unchanged.
 
 Guide, Dry Run and Background use a separate capture session. Review the service disclosure and select the correct window in Ubuntu. Wayland cannot automatically hide password managers. Upstream Linux tasks pass the request as a process argument and use temporary local activity logs, which OpenSky removes on normal exit. The upstream client defaults to rejecting actions requiring additional confirmation. Stop the task and do those steps yourself. Do not rely on manual takeover in Background mode. Use **Stop** or **Ctrl+Alt+X**.
 

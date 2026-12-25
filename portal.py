@@ -1,4 +1,4 @@
-"""One temporary, user-approved GNOME RemoteDesktop + ScreenCast session."""
+"""One user-approved GNOME RemoteDesktop + ScreenCast session."""
 import io
 import os
 import secrets
@@ -14,6 +14,7 @@ from gi.repository import Gdk, Gio, GLib, Gst
 from PIL import Image
 from interrupt import Takeover, subscribe_stop
 from vision import Observer
+import permissions
 
 V = GLib.Variant
 DEST = "org.freedesktop.portal.Desktop"
@@ -103,6 +104,11 @@ class Paused(PermissionError):
 
 
 class Session:
+    # Non-GUI MCP clients and diagnostic checks keep their one-shot behavior.
+    remember = False
+    saved = False
+    parked = False
+
     def __init__(self):
         self.bus = session_bus()
         self.path = self.capture = self.view = None
@@ -174,7 +180,13 @@ class Session:
         ]:
             self.subscriptions.append(self.bus.signal_subscribe(
                 name, interface, signal, path, None, Gio.DBusSignalFlags.NONE, callback, None))
-        self.request(RD, "SelectDevices", "o", (self.path,), types=V("u", 3), persist_mode=V("u", 0))
+        options = {}
+        if self.remember:
+            options["persist_mode"] = V("u", 2)
+            token = permissions.take_token()
+            if token:
+                options["restore_token"] = V("s", token)
+        self.request(RD, "SelectDevices", "o", (self.path,), types=V("u", 3), **options)
         self.request(SC, "SelectSources", "o", (self.path,), types=V("u", 1),
                      multiple=V("b", False), cursor_mode=V("u", 2))
 
@@ -183,6 +195,8 @@ class Session:
         result = self.request(RD, "Start", "os", (self.path, ""))
         if result.get("devices", 0) & 3 != 3 or len(result.get("streams", [])) != 1:
             raise PermissionError("Choose a single monitor and allow keyboard and pointer control.")
+        if self.remember and not self.closed.is_set():
+            self.saved = permissions.save_token(result.get("restore_token"))
         self.node, props = result["streams"][0]
         self.logical = props.get("logical_size") or props.get("size")
         if not self.logical or min(self.logical) <= 0:
@@ -195,6 +209,18 @@ class Session:
         self.native = self.capture.sample()[1]
         self.started = self.last = time.monotonic()
         self.check()
+
+    def park(self):
+        """Stop per-task observation and input, leaving only the portal connection."""
+        self.parked = True
+        self.view = None
+        if self.guard:
+            self.guard.disarm()
+            self.guard = None
+        if self.observer:
+            self.observer.close()
+            self.observer = None
+        self.paused.set()
 
     def monitor(self, *, ocr=True):
         if ocr:
@@ -213,11 +239,14 @@ class Session:
                 raise RuntimeError("Manual takeover in progress.")
         self.view = None
         self.paused.clear()
+        self.parked = False
         self.guard = Takeover(self.closed, self.paused)
         self.guard.arm()
         self.check()
 
     def input_ready(self):
+        if self.parked:
+            raise Paused("Desktop access is idle.")
         if self.guard and not self.guard.thread.is_alive():
             self.paused.set()
         if self.expired():
