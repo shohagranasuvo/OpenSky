@@ -4,6 +4,8 @@ Pages: Models, Voice, Shortcuts, Privacy, Planner. Keys go to the login keyring 
 the local planner process; nothing here sends anything over the network except Codex's
 own sign-in, which the user starts.
 """
+import json
+import shlex
 import shutil
 import subprocess
 import threading
@@ -329,7 +331,8 @@ class PlannerPicker:
 
 class Settings:
     PAGES = (("models", "Models"), ("voice", "Voice"), ("shortcuts", "Shortcuts"),
-             ("notes", "App notes"), ("history", "History"), ("privacy", "Privacy"), ("brain", "Planner"))
+             ("notes", "App notes"), ("history", "History"), ("agents", "AI apps"),
+             ("privacy", "Privacy"), ("brain", "Planner"))
 
     def __init__(self, panel, page="models"):
         self.panel = panel
@@ -346,7 +349,7 @@ class Settings:
         body.append(self.stack)
         self.window.set_child(body)
         builders = {"models": self.models, "voice": self.voice, "shortcuts": self.shortcuts,
-                    "notes": self.notes, "history": self.history, "privacy": self.privacy, "brain": self.brain}
+                    "notes": self.notes, "history": self.history, "agents": self.agents, "privacy": self.privacy, "brain": self.brain}
         for name, title in self.PAGES:
             content = column(12)
             for side in ("top", "bottom", "start", "end"):
@@ -756,6 +759,37 @@ class Settings:
         self.show_history()
         self.show_task()
         self.history_info.set_text("History cleared. Routines are kept.")
+
+    # ---- AI apps -----------------------------------------------------------------------
+    def agents(self, page):
+        page.append(text("Let AI apps use OpenSky", "heading"))
+        row = Gtk.Box(spacing=12)
+        row.append(text("Claude Code, Codex and others can give OpenSky a task (MCP)", wrap=False))
+        allow = Gtk.Switch(halign=Gtk.Align.END, hexpand=True, valign=Gtk.Align.CENTER)
+        allow.set_active(fastdrive.settings()["agents"])
+        allow.connect("notify::active", lambda switch, _p: fastdrive.save_settings(agents=switch.get_active()))
+        row.append(allow)
+        page.append(row)
+        page.append(text("They describe a task in words and OpenSky does it on your desktop, without asking you "
+                         "before a step. They can stop their own task, never yours. Move the mouse to pause, or "
+                         "press Ctrl+Alt+X to stop."))
+        page.append(text("Connect an app", "heading"))
+        page.append(text("Copy the line for your app and run it once in a terminal, then restart that app."))
+        launcher = str(Path(__file__).resolve().with_name("OpenSky"))
+        self.agents_info = text("")
+        for name, words in (("Claude Code", f"claude mcp add --scope user opensky -- {shlex.quote(launcher)} --mcp-app"),
+                            ("Codex", f"codex mcp add opensky -- {shlex.quote(launcher)} --mcp-app"),
+                            ("Other apps", json.dumps({"mcpServers": {"opensky": {
+                                "command": launcher, "args": ["--mcp-app"]}}}))):
+            page.append(text(name))
+            line = Gtk.Box(spacing=8)
+            shown = text(words, selectable=True)
+            shown.set_hexpand(True)
+            line.append(shown)
+            line.append(action("Copy", lambda words=words, name=name: (
+                self.window.get_clipboard().set(words), self.agents_info.set_text(f"Copied for {name}."))))
+            page.append(line)
+        page.append(self.agents_info)
 
     # ---- Privacy -----------------------------------------------------------------------
     def privacy(self, page):

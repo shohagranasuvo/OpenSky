@@ -1,4 +1,43 @@
-# Using OpenSky as a standalone MCP server
+# Using OpenSky from other AI apps (MCP)
+
+There are two MCP servers. Most people want the first.
+
+| | `OpenSky --mcp-app` | `OpenSky --mcp` |
+|---|---|---|
+| The AI app sends | a whole task in words | single clicks, keys and text |
+| Who plans the steps | OpenSky's planner | the AI app |
+| Screen images go to | OpenSky's planner | the AI app |
+| Uses | the open OpenSky app, its overlay and shared screen | its own sharing session |
+
+## Give OpenSky a task (`--mcp-app`)
+
+1. In OpenSky, open **Settings → AI apps** and turn on the switch. It is off by default.
+2. Run the line for your app once, then restart that app:
+
+```bash
+claude mcp add --scope user opensky -- "$HOME/.local/bin/OpenSky" --mcp-app
+codex mcp add opensky -- "$HOME/.local/bin/OpenSky" --mcp-app
+```
+
+3. Ask, for example: *Use opensky to open the text editor and type Meeting at 10.*
+
+| Tool | What it does |
+|---|---|
+| `opensky_run(task, wait_seconds=45)` | Starts a task, opening OpenSky if needed. Returns the result, or says it is still running. |
+| `opensky_status(wait_seconds=0)` | Progress or result. Waits up to 600 seconds for the end. |
+| `opensky_stop()` | Stops the app's own task. |
+| `opensky_continue(wait_seconds=45)` | Continues after you took the mouse. Only when you say so. |
+
+- **OpenSky does not ask before a step**, including sending, deleting and buying. Any app you connect can do
+  what you can do on your desktop, so connect only apps you trust.
+- One task at a time. An app cannot see or stop a task you started yourself; it only learns that OpenSky is busy.
+- Moving the mouse pauses the task and **Ctrl+Alt+X** stops it. Cancelling the request in the AI app stops it too.
+- There is no network port. Requests go over your own session bus, and OpenSky answers only its own MCP server.
+- To disconnect: turn the switch off, or run `claude mcp remove opensky` or `codex mcp remove opensky`.
+
+Test it without your desktop: `bench/isolated.sh -u bench/mcp_e2e.py` (add `--stand-in` to run without AI).
+
+# The standalone server (`--mcp`)
 
 This optional integration is separate from the GTK app. It uses its own sharing session and the approvals of your MCP client.
 

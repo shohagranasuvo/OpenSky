@@ -521,7 +521,7 @@ class Wiring(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(fastdrive.permissions, "root", return_value=Path(folder)):
-            self.assertEqual(fastdrive.settings(), {"engine": "fast", "provider": "", "speak": False, "private": False, "onboarded": False})
+            self.assertEqual(fastdrive.settings(), {"engine": "fast", "provider": "", "speak": False, "private": False, "agents": False, "onboarded": False})
             self.assertEqual(fastdrive.provider_spec("gpt-5.5"), "chatgpt:gpt-5.5")
             fastdrive.save_settings(engine="classic", provider="anthropic:claude-sonnet-5-5")
             self.assertEqual(fastdrive.settings()["engine"], "classic")

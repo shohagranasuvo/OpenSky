@@ -14,7 +14,8 @@ HELP = """OpenSky | Ubuntu desktop assistant
   OpenSky --text         Ask for a typed Codex task
   OpenSky "your task"    Start an interactive Codex session with that task
   OpenSky --check        Check the local setup without opening a sharing session
-  OpenSky --mcp          Run the stdio server for an MCP client
+  OpenSky --mcp-app      MCP server: AI apps give the OpenSky app whole tasks
+  OpenSky --mcp          MCP server: AI apps click and type themselves
 Ubuntu asks before sharing. Ctrl+Alt+X ends sharing when registered."""
 
 
@@ -34,6 +35,8 @@ def main(args):
         os.execv(PYTHON, [str(PYTHON), "-I", str(ROOT / "voice_window.py")])
     if args == ["--mcp"]:
         os.execv(PYTHON, [str(PYTHON), "-I", str(ROOT / "server.py")])
+    if args == ["--mcp-app"]:
+        os.execv(PYTHON, [str(PYTHON), "-I", str(ROOT / "mcp_app.py")])
     if args == ["--check"]:
         os.execv(PYTHON, [str(PYTHON), "-I", str(ROOT / "check_setup.py")])
     if args == ["--text"]:

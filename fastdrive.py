@@ -60,6 +60,7 @@ def settings():
     return {"engine": engine, "provider": provider,
             "speak": data.get("speak") is True,          # spoken replies, off by default
             "private": data.get("private") is True,      # Private mode: one app only
+            "agents": data.get("agents") is True,        # other AI apps may give tasks (agent_door.py)
             "onboarded": data.get("onboarded") is True}
 
 
@@ -67,10 +68,10 @@ def save_settings(**changes):
     data = settings()
     if "engine" in changes and changes["engine"] not in ("fast", "classic"):
         raise ValueError("Unknown Drive engine.")
-    for flag in ("speak", "onboarded", "private"):
+    for flag in ("speak", "onboarded", "private", "agents"):
         if flag in changes and not isinstance(changes[flag], bool):
             raise ValueError(f"{flag} must be true or false.")
-    unknown = set(changes) - {"engine", "provider", "speak", "onboarded", "private"}
+    unknown = set(changes) - {"engine", "provider", "speak", "onboarded", "private", "agents"}
     if unknown:
         raise ValueError("Unknown setting: " + ", ".join(sorted(unknown)))
     if changes.get("provider") and not SPEC.fullmatch(changes["provider"]):

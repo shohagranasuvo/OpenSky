@@ -2,6 +2,7 @@
 from pathlib import Path
 from contextlib import suppress
 import json
+import os
 import subprocess
 import time
 import re
@@ -20,6 +21,7 @@ import permissions
 import theme
 import topbar
 import activity
+import agent_door
 from model_info import AUDIO_MODEL, DRIVE_MODEL, model_name, save_model, selected_model, valid_id
 import speech_models
 from online_voice import OnlineVoice, TRANSCRIBE, TRANSLATE
@@ -140,6 +142,7 @@ class Panel:
     def __init__(self, app):
         self.bar = None
         self.overlay = activity.Hub(app.get_dbus_connection(), self.overlay_command)
+        self.agent = agent_door.Door(self, app.get_dbus_connection())   # tasks from other AI apps
         self.queued_instruction = None
         self.audio_model = ""
         self.selected_audio_model = selected_model("voice", "")
@@ -717,7 +720,7 @@ class Panel:
                 control.set_active(permissions.auto_listen())
 
     def listen_on_open(self):
-        if (not self.automic.get_active() or self.closing or not self.text_panel.get_visible()
+        if (os.environ.get("OPENSKY_QUIET") or not self.automic.get_active() or self.closing or not self.text_panel.get_visible()
                 or self.mode.get_selected() != 0):
             return False
         self.language.set_selected(2)
@@ -1277,6 +1280,8 @@ class Panel:
 
     def access_ready(self, session, pending, error):
         self.requesting = None
+        if error or session.expired() or self.closing:
+            self.agent.refused(error)
         if self.closing:
             session.close()
             self.window.close()
@@ -1372,6 +1377,7 @@ class Panel:
                 worker.earlier = self.memory.requests(job.scope)
         self.access_settings.set_sensitive(False)
         self.job = job
+        self.agent.started(job)
         if isinstance(worker, FastJob):
             self.show_steps(job)
         self.layout()
@@ -1490,6 +1496,7 @@ class Panel:
             kind, value = "stopped", "Task stopped. Completed actions were not undone."
         if kind == "replace" and job.pause.is_set():
             kind, value = "paused", "Switch cancelled."
+        self.agent.ended(job, kind, value)
         if self.queued_instruction and kind != "replace":
             text, self.queued_instruction = self.queued_instruction, None
             if kind != "finished":
@@ -1713,6 +1720,26 @@ class Panel:
             if not self.grant:
                 self.primary.remove_css_class("suggested-action")
             self.primary.set_label("Desktop + microphone")
+
+    def live(self):
+        """Hands-free is on."""
+        return isinstance(self.online_request, ContinuousVoice) and not self.online_request.stop.is_set()
+
+    def open_for_agent(self, target, text):
+        """An app or site another AI app asked for. Returns how it ended."""
+        try:
+            if not Session().unlocked():
+                return "failed", "The screen is locked."
+            target.execute()
+        except (GLib.Error, RuntimeError, OSError) as exc:
+            return "failed", str(exc)
+        result = target.words() + (" in " + target.browser.title() if target.browser else "")
+        self.memory.remember(("drive",), text, result + " requested. Verify current screen.")
+        if self.live():
+            self.live_view(self.online_request, result)
+        else:
+            self.message.set_text(result + "…")
+        return "finished", result + ". Requested; the screen was not checked."
 
     def launch_direct(self, target, text):
         """Drive only. A launch needs neither a desktop grant nor a Codex turn."""
@@ -2717,6 +2744,7 @@ def main():
             def shutdown(*_):
                 panel.bar.close()
                 panel.overlay.close()
+                panel.agent.close()
                 with suppress(Exception):
                     # Give the name up now, so the capsule sees OpenSky gone before anything slower.
                     application.get_dbus_connection().call_sync(

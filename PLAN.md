@@ -130,9 +130,8 @@ with a target app (Private mode), so the known gap from Phase 1 stays until then
       element tables (above).
 - [ ] Live mode (always-on realtime voice and screen): needs an OpenAI or Gemini realtime
       API key.
-- [ ] MCP: Freefall's MCP server drives the desktop through a live app session. OpenSky
-      opens one only during a task, so this needs a standing session that outside agents
-      can steer: a separate decision.
+- [x] MCP: other AI apps give the running app whole tasks (`OpenSky --mcp-app`, `mcp_app.py`,
+      `agent_door.py`), behind a switch in Settings > AI apps. See docs/mcp.md.
 
 ---
 
