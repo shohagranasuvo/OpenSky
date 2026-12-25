@@ -56,11 +56,18 @@ def requested_action(task):
 
 def review_required(session, task, name, args, kwargs):
     """Extra checks for common commit actions. OCR alone cannot prove an action is safe."""
+    return bool(review_reason(session, task, name, args, kwargs))
+
+
+def review_reason(session, task, name, args, kwargs):
+    """Public description of a sensitive action that needs the user's approval, or ""."""
     if name == "desktop_control":
         import elements
         number = args[0] if args else kwargs.get("element")
         label = elements.name_of(number).strip()
-        return bool(RISK.match(label)) and label.casefold() != (requested_action(task) or "")
+        if RISK.match(label) and label.casefold() != (requested_action(task) or ""):
+            return f"Press “{label[:40]}”"
+        return ""
     if name == "desktop_sequence":
         steps = args[0] if args else kwargs.get("steps") or []
         for step in steps if isinstance(steps, list) else []:
@@ -74,22 +81,24 @@ def review_required(session, task, name, args, kwargs):
                                            "left" if action == "click" else action], {})
             else:
                 continue
-            if review_required(session, task, *sub):
-                return True
-        return False
+            reason = review_reason(session, task, *sub)
+            if reason:
+                return reason
+        return ""
     if name == "desktop_key":
         key = str(args[0] if args else kwargs.get("key", "")).casefold()
         modifiers = args[1] if len(args) > 1 else kwargs.get("modifiers")
+        combo = "+".join([*(str(m).capitalize() for m in modifiers or []), key.capitalize()])
         if key in ("delete", "del"):
-            return bool(modifiers or RISK.search(task))
+            return f"Press {combo}" if modifiers or RISK.search(task) else ""
         if key in ("return", "enter", "kp_enter"):
             if requested_action(task) and (not modifiers or list(modifiers) == ["ctrl"]):
-                return False
-            return bool(modifiers or RISK.search(task))
+                return ""
+            return f"Press {combo} to confirm" if modifiers or RISK.search(task) else ""
     if name == "desktop_pointer" and session.view and session.observer:
         action = args[2] if len(args) > 2 else kwargs.get("action")
         if action not in ("left", "click", "double"):
-            return False
+            return ""
         x = args[0] if args else kwargs["x"]
         y = args[1] if len(args) > 1 else kwargs["y"]
         width, height = session.view
@@ -100,8 +109,8 @@ def review_required(session, task, name, args, kwargs):
                     and RISK.match(line.text.strip())):
                 if action != "double" and line.text.strip().casefold() == requested_action(task):
                     continue
-                return True
-    return False
+                return f"Click “{line.text.strip()[:40]}”"
+    return ""
 
 
 @contextmanager
@@ -118,7 +127,11 @@ def bridge(directory, session, job):
                     raise PermissionError("Action unavailable.")
                 if server.current is not session or session.expired() or session.paused.is_set():
                     raise PermissionError("Desktop access ended or paused.")
-                if review_required(session, job.task, name, args, kwargs):
+                reason = review_reason(session, job.task, name, args, kwargs)
+                if reason and getattr(job, "approved", 0) > 0:
+                    job.approved -= 1  # the user approved one sensitive action for this run
+                elif reason:
+                    job.review_action = reason
                     job.review = "Paused before a sensitive action. Check the screen and finish it yourself."
                     job.pause.set()
                     raise PermissionError(job.review)

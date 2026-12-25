@@ -1,0 +1,9 @@
+{
+  "uuid": "opensky-activity@opensky.local",
+  "name": "OpenSky Live Activity",
+  "description": "A floating capsule at the top of the screen showing what OpenSky is doing right now: live voice, task steps, replies and approval requests. Needs the OpenSky app.",
+  "shell-version": ["46", "47", "48", "49", "50"],
+  "settings-schema": "org.gnome.shell.extensions.opensky-activity",
+  "url": "https://github.com/shohagranasuvo/OpenSky",
+  "version": 1
+}

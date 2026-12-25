@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import queue
 import re
 import select
 import subprocess
@@ -480,10 +481,15 @@ class VoiceSession:
         self.review = ""
         self.confirmed_task = ""
         self.done = "Microphone and screen sharing are off."
+        self.answers = queue.SimpleQueue()  # overlay confirm/cancel, handled on the voice thread
 
     def stop(self):
         self.session.closed.set()
         self.resume.set()
+
+    def answer(self, confirm):
+        """Answer a spoken preview from the overlay, exactly as if “confirm” or “cancel” was said."""
+        self.answers.put("confirm" if confirm else "cancel")
 
     def pause(self):
         self.last_scroll = None
@@ -646,6 +652,8 @@ class VoiceSession:
                     self.status("Request expired. Say another command.")
                     continue
                 result = decoder.feed(block)
+                if not result and not self.answers.empty():
+                    result = (self.answers.get(), 1.0)
                 peak = max(peak, max(map(abs, memoryview(block).cast("h")), default=0))
                 if now >= meter_at:
                     if peak >= 180:

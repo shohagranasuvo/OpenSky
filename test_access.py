@@ -87,6 +87,33 @@ class Access(unittest.TestCase):
             self.assertTrue(self.job.pause.is_set())
             self.assertFalse(self.desktop.events)
 
+    def test_one_time_approval_allows_exactly_one_sensitive_action(self):
+        from vision import Line
+        self.desktop.observer = Mock(lines=(Line("Send", (3000, 3000, 6000, 6000)),))
+        self.job.approved, self.job.approved_action = 1, "Click “Send”"
+        with tempfile.TemporaryDirectory() as tmp, bridge(Path(tmp), self.desktop, self.job):
+            sock = Path(tmp) / "desktop.sock"
+            self.desktop.screenshot()
+            forward(sock, "desktop_pointer", [], {"x": 700, "y": 470, "action": "left"})
+            self.assertEqual(self.job.approved, 0)
+            self.assertTrue(self.desktop.events)  # the approved click was sent
+            self.desktop.screenshot()
+            with self.assertRaisesRegex(PermissionError, "sensitive action"):
+                forward(sock, "desktop_pointer", [], {"x": 700, "y": 470, "action": "left"})
+            self.assertEqual(self.job.review_action, "Click “Send”")
+            self.assertTrue(self.job.pause.is_set())
+
+    def test_review_reason_describes_the_action(self):
+        from access import review_reason
+        from vision import Line
+        self.desktop.screenshot()
+        self.desktop.observer = Mock(lines=(Line("Delete", (3000, 3000, 6000, 6000)),))
+        self.assertEqual(review_reason(self.desktop, "tidy up", "desktop_pointer", [700, 470, "left"], {}),
+                         "Click “Delete”")
+        self.assertEqual(review_reason(self.desktop, "delete the draft", "desktop_key", ["Delete"], {}),
+                         "Press Delete")
+        self.assertEqual(review_reason(self.desktop, "write hello", "desktop_key", ["a"], {}), "")
+
     def test_explicit_send(self):
         from access import review_required
         from vision import Line

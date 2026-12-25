@@ -58,5 +58,6 @@ Categories=Utility;Accessibility;
 Keywords=OpenSky;Voice;Codex;Desktop;Screen;
 X-OpenSky-Launcher=true
 DESKTOP
+overlay/install-extension.sh || echo "Live activity overlay not installed. See README.md."
 echo 'OpenSky installed. Run OpenSky or open OpenSky from Applications.'
 echo 'If your shell cannot find it, run ~/.local/bin/OpenSky.'

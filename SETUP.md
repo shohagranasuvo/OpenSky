@@ -149,6 +149,14 @@ bench/isolated.sh bench/run_drive.py calc menu  # selected cases
 
 Results, raw planner events and final screenshots go to `bench/results/`.
 
+The live activity overlay has its own disposable-desktop checks:
+
+```bash
+bench/isolated.sh bench/overlay_check.py             # GNOME extension: states, approvals, panel, stop
+bench/isolated.sh bench/overlay_check.py --fallback  # the window used on KDE, Hyprland, XFCE
+bench/isolated.sh bench/overlay_e2e.py               # the real app with real Codex tasks
+```
+
 ## Remove OpenSky
 
 Use **Forget permissions** before closing the app. Check that the launchers below belong to this checkout. From the project folder, remove the shortcut only if no other integration uses it.
@@ -158,6 +166,7 @@ Use **Forget permissions** before closing the app. Check that the launchers belo
 rm -f "$HOME/.local/bin/OpenSky" "$HOME/.local/bin/opensky" "$HOME/.local/bin/freeSky"
 rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/opensky.desktop"
 rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/opensky.svg"
+overlay/install-extension.sh remove
 ```
 
 If you manually registered the optional MCP server, remove your registration with `codex mcp remove ubuntu_desktop`. The checkout and downloaded models remain in your project folder.

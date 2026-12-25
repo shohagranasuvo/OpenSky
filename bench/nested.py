@@ -44,11 +44,13 @@ def isolated_env(home):
 
 
 class Shell:
-    def __init__(self, log):
+    def __init__(self, log, extensions=()):
         require_private_bus()
         self.log = open(log, "w")
         self.home = tempfile.mkdtemp(prefix="opensky-bench-home-")
         env = isolated_env(self.home)
+        for source in extensions:  # installed only into this throwaway home
+            shutil.copytree(source, Path(self.home) / "data/gnome-shell/extensions" / Path(source).name)
         env.pop("WAYLAND_DISPLAY", None)
         env.pop("DISPLAY", None)
         self.proc = subprocess.Popen(
@@ -70,6 +72,15 @@ class Shell:
         env = dict(isolated_env(self.home), WAYLAND_DISPLAY=DISPLAY, GDK_BACKEND="wayland")
         env.pop("DISPLAY", None)
         return env
+
+    def enable_extension(self, uuid):
+        bus = portal.session_bus()
+        ok, = bus.call_sync("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell.Extensions",
+                            "EnableExtension", GLib.Variant("(s)", (uuid,)), None, 0, 5000, None).unpack()
+        time.sleep(1)
+        info, = bus.call_sync("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell.Extensions",
+                              "GetExtensionInfo", GLib.Variant("(s)", (uuid,)), None, 0, 5000, None).unpack()
+        return ok, info
 
     def reset(self):
         """Fresh app documents, drafts and sessions for the next case."""
@@ -96,9 +107,13 @@ class Guard:
     def __init__(self):
         self.thread = threading.Thread(target=threading.Event().wait, daemon=True)
         self.thread.start()
+        self.live = threading.Event()
 
     def arm(self):
         pass
+
+    def go_live(self):
+        self.live.set()
 
     def disarm(self):
         pass

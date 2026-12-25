@@ -91,7 +91,7 @@ class ContextTests(unittest.TestCase):
         job = VoiceJob("old", Mock(), Mock())
         job.scope = DRIVE
         job.cancel.set()
-        panel = Mock(job=job, closing=False, memory=self.memory)
+        panel = Mock(job=job, closing=False, memory=self.memory, queued_instruction=None)
         Panel.job_event(panel, job, "replace", "new")
         panel.start_job.assert_not_called()
         self.assertFalse(self.memory.hint(DRIVE))

@@ -75,7 +75,7 @@ def run_case(name, case, shell, out, args):
 
     def emit(kind, value):
         events.append((round(time.monotonic() - t0, 2), kind, str(value)[:300]))
-        if kind != "progress" or args.verbose:
+        if kind not in ("progress", "action") or args.verbose:
             print(f"  {events[-1][0]:6.2f}s {kind}: {str(value)[:110]}", flush=True)
 
     job = background.Job(case["task"], emit)

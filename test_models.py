@@ -306,5 +306,109 @@ class LateTakeover(unittest.TestCase):
         self.touch()                       # touching it now hands control back
         self.assertTrue(self.paused.is_set())
 
+
+class ActivityHub(unittest.TestCase):
+    def setUp(self):
+        import activity
+        self.activity = activity
+        self.hub = activity.Hub(None, lambda action, argument: (True, ""))
+        self.sent = []
+        self.hub._send = self.sent.append
+
+    def tearDown(self):
+        self.hub.close()
+
+    def test_secrets_are_redacted(self):
+        redact = self.activity.redact
+        self.assertNotIn("hunter2", redact("my password is hunter2"))
+        self.assertNotIn("sk-abc", redact("use sk-abcdefghijklmnopqrstuvwx now"))
+        self.assertNotIn("ghp_", redact("token ghp_abcdefghijklmnopqrstuvwxyz123456"))
+        self.assertNotIn("4111", redact("card 4111 1111 1111 1111"))
+        self.assertEqual(redact("Typed **DONE** in `editor`"), "Typed DONE in editor")
+        self.assertEqual(redact("Opening Firefox…"), "Opening Firefox…")
+
+    def test_typed_text_is_never_described(self):
+        message = self.activity.describe_action("desktop_type", {"text": "secret words"})
+        self.assertEqual(message, "Typing text…")
+        steps = {"steps": [{"action": "type", "text": "secret"}, {"action": "key", "key": "Return"}]}
+        self.assertNotIn("secret", self.activity.describe_action("desktop_sequence", steps))
+        self.assertEqual(self.activity.describe_action("desktop_control", {"name": "Save"}), "Pressing “Save”…")
+
+    def test_task_state_machine(self):
+        hub = self.hub
+        hub.task_started("Open Firefox", controlling=True)
+        self.assertEqual(hub.state["state"], "PROCESSING")
+        task = hub.task_id
+        hub.action("started", "desktop_key", {"key": "Return"})
+        self.assertEqual((hub.state["state"], self.sent[-1]["type"]), ("EXECUTING", "action.started"))
+        hub.action("started", "desktop_observe")
+        self.assertEqual(hub.state["state"], "PROCESSING")
+        approval = hub.approval("review", "Allow OpenSky to Press “Send”?")
+        self.assertEqual(hub.state["state"], "WAITING_FOR_APPROVAL")
+        hub.status("Clicking")        # a late step label must not hide the approval
+        hub.action("started", "desktop_pointer", {"action": "left"})
+        self.assertEqual(hub.state["state"], "WAITING_FOR_APPROVAL")
+        self.assertIsNone(hub.pending("other-id"))
+        self.assertEqual(hub.pending(approval)["id"], approval)
+        hub.resolve("approve")
+        self.assertIsNone(hub.state["approval"])
+        hub.finished("finished", "I found five relevant events.")
+        self.assertEqual(hub.state["state"], "COMPLETED")
+        self.assertEqual(hub.state["response"], "I found five relevant events.")
+        self.assertEqual(hub.task_id, "")
+        self.assertTrue(all(e["task_id"] == task for e in self.sent if e["type"].startswith("action")))
+        hub.task_started("Next", controlling=True)
+        hub.finished("stopped", "")
+        self.assertEqual((hub.state["state"], hub.state["controls"]["stop"]), ("IDLE", False))
+        hub.task_started("Third", controlling=True)
+        hub.finished("failed", "Codex exited unexpectedly.")
+        self.assertEqual(hub.state["state"], "ERROR")
+
+    def test_events_are_ordered_and_duplicates_dropped(self):
+        hub = self.hub
+        hub.publish("task.progress", "Working", state="PROCESSING")
+        hub.publish("task.progress", "Working", state="PROCESSING")
+        hub.publish("task.progress", "Still working", state="PROCESSING")
+        self.assertEqual([e["message"] for e in self.sent], ["Working", "Still working"])
+        sequences = [e["sequence"] for e in self.sent]
+        self.assertEqual(sequences, sorted(sequences))
+        self.assertTrue(all({"session_id", "task_id", "timestamp", "type", "status", "message"} <= set(e)
+                            for e in self.sent))
+
+    def test_status_without_task_is_ignored_but_voice_is_shown(self):
+        self.hub.status("Clicking")
+        self.assertEqual(self.sent, [])
+        self.hub.status("Transcribing…")
+        self.assertEqual(self.hub.state["state"], "PROCESSING")
+        self.hub.microphone("listening")
+        self.assertEqual(self.hub.state["mic"], "listening")
+        self.hub.partial("open fire")
+        self.assertEqual(self.sent[-1]["type"], "transcript.partial")
+        self.hub.final("open firefox")
+        self.assertEqual(self.hub.state["instruction"], "open firefox")
+
+    def test_untrusted_callers_are_refused(self):
+        invocation = Mock()
+        with patch.object(self.hub, "_trusted", return_value=False):
+            self.hub._call(None, ":1.99", "", "", "Command", None, invocation)
+        invocation.return_dbus_error.assert_called_once()
+        invocation.return_value.assert_not_called()
+
+    def test_unknown_commands_are_refused(self):
+        from gi.repository import GLib
+        invocation = Mock()
+        with patch.object(self.hub, "_trusted", return_value=True):
+            self.hub._call(None, ":1.5", "", "", "Command", GLib.Variant("(ss)", ("rm", "-rf")), invocation)
+        self.assertEqual(invocation.return_value.call_args.args[0].unpack(), (False, "Unknown command."))
+
+    def test_level_is_throttled_and_needs_a_subscriber(self):
+        self.hub.level(.5)
+        self.assertEqual(self.sent, [])
+        self.hub.subscribers[":1.5"] = 0
+        for _ in range(20):
+            self.hub.level(.5)
+        self.assertEqual(len(self.sent), 1)
+        self.hub.subscribers.clear()
+
 if __name__ == "__main__":
     unittest.main()

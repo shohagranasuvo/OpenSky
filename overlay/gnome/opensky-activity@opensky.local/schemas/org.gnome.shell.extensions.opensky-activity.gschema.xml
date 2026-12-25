@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.opensky-activity" path="/org/gnome/shell/extensions/opensky-activity/">
+    <key name="visible" type="b">
+      <default>true</default>
+      <summary>Show the overlay</summary>
+    </key>
+    <key name="monitor" type="s">
+      <choices><choice value="primary"/><choice value="pointer"/><choice value="focused"/></choices>
+      <default>"primary"</default>
+      <summary>Monitor that shows the overlay</summary>
+      <description>primary, the monitor with the pointer, or the monitor of the focused window.</description>
+    </key>
+    <key name="hide-when-closed" type="b">
+      <default>true</default>
+      <summary>Hide the overlay a few seconds after OpenSky closes</summary>
+    </key>
+    <key name="toggle-overlay" type="as">
+      <default><![CDATA[['<Super><Alt>o']]]></default>
+      <summary>Show or hide the overlay</summary>
+    </key>
+    <key name="voice-input" type="as">
+      <default><![CDATA[['<Super><Alt>v']]]></default>
+      <summary>Start voice input</summary>
+    </key>
+    <key name="toggle-mic" type="as">
+      <default><![CDATA[['<Super><Alt>m']]]></default>
+      <summary>Turn the microphone on or off</summary>
+    </key>
+    <key name="toggle-panel" type="as">
+      <default><![CDATA[['<Super><Alt>e']]]></default>
+      <summary>Expand or collapse the activity panel</summary>
+    </key>
+    <key name="stop-task" type="as">
+      <default><![CDATA[['<Super><Alt>x']]]></default>
+      <summary>Stop OpenSky immediately</summary>
+    </key>
+  </schema>
+</schemalist>

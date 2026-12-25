@@ -25,6 +25,10 @@ class VoiceJob(Job):
         self.follow_until = 0
 
     def receive(self, kind, value):
+        if kind == "action":
+            if not self.pending:
+                self.emit(kind, value)
+            return
         if kind == "progress":
             if not self.pending:
                 self.emit(kind, value)
@@ -84,7 +88,7 @@ class VoiceJob(Job):
         check_at = 0
         with closing(listen(device, self.interrupted)) as blocks:
             for block in blocks:
-                if self.interrupted():
+                if self.interrupted() or self.confirmed:
                     return
                 now = time.monotonic()
                 if now >= check_at:

@@ -108,6 +108,34 @@ Context is on by default for this window. During hands-free use, OpenSky can inc
 
 Open the history icon and turn off **Use recent context for follow-ups** to discard context for this window. **Clear recent tasks** also removes the visible list. Closing the app clears both. This does not erase anything already sent to a provider.
 
+## Live activity overlay
+
+A small capsule at the top center of the screen shows what OpenSky is doing, even while its window is minimized. It stays on top, never takes focus, and follows the monitor with your pointer (configurable). Its color shows the state: gray ready, cyan listening, purple thinking, blue working, amber approval needed, orange paused, green done, red problem.
+
+- **While you speak**, it shows a waveform from your real microphone level and, with push-to-talk English commands, your words as they are recognized.
+- **While a task runs**, it shows the current step, such as **Pressing “Save”…** or **Reading the current screen…**. Typed text, passwords, tokens and long numbers are never shown.
+- **When OpenSky needs you**, the panel opens with **Approve**, **Reject** and **Cancel**. Nothing is approved automatically. **Approve** allows exactly the one action shown. **Reject** keeps the task paused. **Cancel** stops it.
+- **Click the capsule** to open the panel: task, latest step, recent activity, the reply, a field for a new instruction (it replaces the running task), and mic, pause, resume, **Stop now** and collapse buttons. Results stay for a few seconds, then it returns to **Ready** unless you opened the panel yourself.
+
+| Shortcut | Action |
+|---|---|
+| Super+Alt+O | Show or hide the overlay |
+| Super+Alt+V | Start voice input |
+| Super+Alt+M | Turn the microphone on or off |
+| Super+Alt+E | Open or close the panel |
+| Super+Alt+X | Stop the running task (Ctrl+Alt+X still works) |
+
+On Ubuntu and other GNOME desktops the overlay is a GNOME Shell extension. `install.sh` installs and enables it. On Wayland, log out and back in once. To change a shortcut or the monitor (`primary`, `pointer` or `focused`):
+
+```bash
+gsettings --schemadir ~/.local/share/gnome-shell/extensions/opensky-activity@opensky.local/schemas \
+  set org.gnome.shell.extensions.opensky-activity monitor 'pointer'
+```
+
+On KDE Plasma, Hyprland, Sway and other wlroots desktops, OpenSky opens a layer-shell overlay instead. On X11 desktops such as XFCE it opens an always-on-top window. Other Wayland desktops get a small normal window placed by the compositor. These desktops do not let apps register global shortcuts, so add them in your desktop's keyboard settings with the command `~/.local/share/OpenSky/overlay_window.py` followed by `stop`, `voice`, `mic`, `panel`, `show` or `hide`. Shortcuts cannot approve anything. Ctrl+Alt+X keeps working everywhere it was set up.
+
+Set `OPENSKY_OVERLAY=off` to turn the overlay off, or `OPENSKY_OVERLAY=window` to use the window instead of the extension. To remove the extension, run `overlay/install-extension.sh remove`.
+
 ## Pause, stop or change your mind
 
 - **Pause** or move the mouse during a Drive task to take over. OpenSky ends that run. **Resume** checks the current screen and sends the previous request and recent progress so Codex can check what already happened.

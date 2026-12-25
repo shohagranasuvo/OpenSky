@@ -109,6 +109,9 @@ class Job:
         self.input_failed = False
         self.pause = threading.Event()
         self.result = self.error = self.review = ""
+        self.review_action = ""   # public description of the blocked sensitive action
+        self.approved = 0         # sensitive actions the user approved for this run
+        self.approved_action = ""
         self.completed = False
         self.last_activity = time.monotonic()
         self.waiting = self.stalled = False
@@ -151,9 +154,12 @@ class Job:
                           "right": "Right-clicking",
                           "double": "Double-clicking", "middle": "Middle-clicking",
                           "drag": "Dragging"}.get(args.get("action"), action)
+            self.emit("action", ("started", tool, args if isinstance(args, dict) else {}))
             self.progress(action)
         elif kind == "item.completed" and item.get("type") == "mcp_tool_call":
-            if item.get("status") == "failed" or item.get("error"):
+            failed = item.get("status") == "failed" or bool(item.get("error"))
+            self.emit("action", ("failed" if failed else "completed", item.get("tool"), {}))
+            if failed:
                 self.progress("Checking a blocked step")
             elif item.get("tool") in ("desktop_pointer", "desktop_key", "desktop_type", "desktop_scroll",
                                       "desktop_sequence", "desktop_control"):
@@ -203,8 +209,10 @@ class Job:
         if self.cancel.is_set():
             self.emit("stopped", "Task stopped. Completed actions were not undone.")
         elif self.pause.is_set():
-            reason = ("Planner timed out. Resume to check the screen and continue."
-                      if self.stalled else "You have control. Resume will check the screen again.")
+            reason = ("Planner timed out. Resume to check the screen and continue." if self.stalled else
+                      "Paused because the OpenSky window has focus. Switch to your app, then resume."
+                      if self.panel_focused.is_set() else
+                      "You have control. Resume will check the screen again.")
             self.emit("paused", self.review or reason)
         elif self.input_failed or self.unverified:
             self.emit("failed", "The last input failed or could not be verified. Check the target before continuing.")
@@ -224,6 +232,10 @@ class Job:
                        "have partially succeeded. Inspect the current state before continuing. "
                        "Never replay an uncertain action. Ask if unclear. Previous progress: "
                        + json.dumps(self.steps[-12:]) + "\n")
+        if self.approved and self.approved_action:
+            prompt += ("The user approved exactly one sensitive action that was blocked before: "
+                       + json.dumps(self.approved_action) + ". Check the screen, then perform it once "
+                       "if it still matches. Any other sensitive action still needs approval.\n")
         return prompt + "User request: " + self.task
 
     def first_view(self, directory):

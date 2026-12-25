@@ -17,6 +17,7 @@ from interrupt import shortcut, subscribe_stop
 from portal import Session
 import permissions
 import topbar
+import activity
 from model_info import AUDIO_MODEL, DRIVE_MODEL, model_name, save_model, selected_model, valid_id
 import speech_models
 from online_voice import OnlineVoice, TRANSCRIBE, TRANSLATE
@@ -60,6 +61,9 @@ LANGUAGES = {"English commands": "en", "Hands-free · Original language": TRANSC
 class Panel:
     def __init__(self, app):
         self.bar = None
+        self.overlay = activity.Hub(app.get_dbus_connection(), self.overlay_command)
+        self.queued_instruction = None
+        self.approve_next = None
         self.audio_model = ""
         self.selected_audio_model = selected_model("voice", "")
         self.selected_drive_model = selected_model("drive", DRIVE_MODEL)
@@ -355,7 +359,24 @@ class Panel:
             planner += f"  ·  {len(self.memory.rows)} in memory"
         return speech, planner
 
+    def mic_mode(self):
+        run = self.online_request
+        if isinstance(run, ContinuousVoice):
+            return "listening" if run.ready and not run.stop.is_set() else "off"
+        if run is not None and self.meter.get_visible() and not self.task.get_visible():
+            return "listening"
+        if self.current is not None and not self.current.session.closed.is_set():
+            return "muted" if self.resume_visible else "listening"
+        return "off"
+
+    def surface(self):
+        """Approval prompts appear in the overlay when one is connected; else in this window."""
+        if not self.overlay.subscribers:
+            self.window.present()
+
     def indicate(self, status=""):
+        self.overlay.microphone(self.mic_mode())
+        self.overlay.status(status)
         models = self.model_lines(status)
         self.speech_line.set_text(models[0])
         self.drive_line.set_text(models[1])
@@ -943,6 +964,9 @@ class Panel:
         job.scope = (mode, provider, target) if external else (mode,)
         worker = job.worker if isinstance(job, VoiceJob) else job
         worker.desktop = session
+        if self.approve_next and not quick and not external:
+            worker.approved, worker.approved_action = self.approve_next
+        self.approve_next = None
         if not quick:
             worker.context = self.memory.hint(job.scope)
         self.access_settings.set_sensitive(False)
@@ -951,6 +975,7 @@ class Panel:
             self.meter.set_visible(True)
             self.render_transcript(self.online_request)
         self.started = time.monotonic()
+        self.overlay.task_started(text, controlling=session is not None and not external)
         self.indicate(topbar.navigation_status(quick) if quick else "Starting task")
         if not external:
             self.track_focus()
@@ -979,7 +1004,12 @@ class Panel:
     def job_event(self, job, kind, value):
         if job is not self.job:
             return False
+        if kind == "action":
+            if not job.cancel.is_set() and not job.pause.is_set():
+                self.overlay.action(*value)
+            return False
         if kind == "consent":
+            self.overlay.approval("access", "Allow this recipient for future tasks?", value)
             self.indicate("Review access")
             if not job.cancel.is_set():
                 self.title.set_text("Allow sharing?")
@@ -988,10 +1018,11 @@ class Panel:
                 self.scroll.get_vadjustment().set_value(0)
                 self.pause_button.set_visible(True)
                 self.pause_button.set_label("Allow & remember")
-                self.window.present()
+                self.surface()
             return False
         if kind == "follow":
             if not job.pending and not job.cancel.is_set():
+                self.overlay.say(value, waiting=True)
                 self.indicate("Listening…")
                 self.title.set_text("Result")
                 self.message.set_text("Say “now…” followed by your next task.")
@@ -1002,7 +1033,10 @@ class Panel:
             return False
         if kind in ("switching", "switch"):
             if not job.cancel.is_set() and not job.pause.is_set():
-                self.indicate("Confirm switch" if kind == "switch" else "Pausing…")
+                if kind == "switch":
+                    self.overlay.approval("switch", f"Switch to “{value}”?",
+                                          "Approve stops the current task and starts this one.")
+                self.indicate("Confirm switch" if kind == "switch" else "Switching tasks")
                 self.title.set_text("Switch tasks?" if kind == "switch" else "Pausing…")
                 self.message.set_text("Say “confirm” or “cancel” within 20 seconds." if kind == "switch"
                                       else "Waiting for the current task to stop.")
@@ -1013,10 +1047,11 @@ class Panel:
                                      "Cancel leaves the original task paused.")
                 self.pause_button.set_label("Cancel switch")
                 if kind == "switch":
-                    self.window.present()
+                    self.surface()
             return False
         if kind == "progress":
             if not job.cancel.is_set() and not job.pause.is_set():
+                self.overlay.progress(value)
                 self.indicate(topbar.navigation_status(job.action) if isinstance(job, ShortcutJob)
                               else topbar.step(value))
                 self.message.set_text(value[:115])
@@ -1043,6 +1078,21 @@ class Panel:
             kind, value = "stopped", "Task stopped. Completed actions were not undone."
         if kind == "replace" and job.pause.is_set():
             kind, value = "paused", "Switch cancelled."
+        if self.queued_instruction and kind != "replace":
+            text, self.queued_instruction = self.queued_instruction, None
+            if kind != "finished":
+                self.memory.remember(job.scope, job.task, self.last_progress(job), interrupted=True)
+            self.overlay.finished("stopped" if kind == "paused" else kind, value)
+            self.start_job(text)
+            return False
+        if kind != "replace":
+            self.overlay.finished("paused" if kind == "paused" else kind, value)
+            if kind == "paused" and worker.review:
+                self.overlay.approval(
+                    "review", f"Allow OpenSky to {worker.review_action or 'continue the sensitive action'}?"
+                    if worker.review_action else "Allow OpenSky to continue the sensitive action?",
+                    "OpenSky stopped before a sensitive action. Approve lets it do exactly this once. "
+                    "Reject keeps the task paused so you can finish it yourself.")
         if kind == "replace":
             done = job.outcome[0] == "finished"
             summary = job.outcome[1] if done else self.last_progress(job)
@@ -1089,7 +1139,7 @@ class Panel:
                        "failed": "Check OpenSky"}[kind])
         if kind == "paused" and worker.review:
             self.indicate("Review action")
-            self.window.present()
+            self.surface()
         self.title.set_text(title)
         self.message.set_text("")
         self.state.set_text("Sharing · Mic off" if self.grant else "Mic off")
@@ -1282,12 +1332,15 @@ class Panel:
             self.entry.set_text("")
 
     def idle(self, message):
+        if self.overlay.pending():
+            self.overlay.resolve("cancel", "Request closed.")
         self.indicate("Sharing" if self.grant else "")
         self.activity.set_visible(False)
         self.current = None
         self.state.set_text("Sharing · Mic off" if self.grant else "Mic off")
         self.tray.set_visible(False)
         self.title.set_text("How can I help?")
+        GLib.idle_add(self.overlay_idle)
         self.text_panel.set_visible(True)
         self.select_mode()
         self.entry.grab_focus()
@@ -1396,6 +1449,7 @@ class Panel:
         if event == "ended":
             self.window.get_application().get_dbus_connection().signal_unsubscribe(run.subscription)
             self.online_request = self.dictation = None
+            self.overlay.microphone("off")
             self.memory.continuous = False
             if self.closing:
                 self.window.close()
@@ -1411,8 +1465,10 @@ class Panel:
             return False
         busy = self.job or self.requesting
         if event == "level":
+            self.overlay.level(value)
             if not run.ready:
                 run.ready = True
+                self.overlay.microphone("listening")
                 self.live_view(run, "Speak in Bangla or English. Pause briefly to send." if run.mode == TRANSLATE
                                else "Speak a command. You can keep talking while I work.")
             self.meter.set_value(value)
@@ -1430,6 +1486,7 @@ class Panel:
             if stamp >= max(run.discard_before, run.interrupt_at) and time.monotonic() - stamp <= MAX_WAIT:
                 run.transcript, run.translation = original, translated
                 self.render_transcript(run)
+                self.overlay.final(translated or original)
             return False
         if event == "hearing":
             run.hearing = value
@@ -1466,6 +1523,7 @@ class Panel:
             if busy:
                 self.footer.set_text("Mic on  ·  " + value[:110])
             else:
+                self.overlay.warn(value)
                 self.indicate("Voice error")
                 GLib.timeout_add(3000, self.live_status, run, "Voice error")
             return False
@@ -1681,6 +1739,7 @@ class Panel:
             self.indicate(self.bar.last if self.bar else "Transcribing…")
             return False
         if event == "listening":
+            self.overlay.level(value)
             self.state.set_text("Mic on")
             self.title.set_text("Listening…")
             self.indicate("Listening…")
@@ -1710,7 +1769,8 @@ class Panel:
             self.primary.set_sensitive(True)
             self.task.set_text(value)
             self.task.set_visible(True)
-            self.window.present()
+            self.overlay.approval("online_preview", f"Run “{value}”?", "You can also edit it in OpenSky.")
+            self.surface()
             run.reviewed.set()
         return False
 
@@ -1892,6 +1952,8 @@ class Panel:
                       "Review before sending this text to Codex. Its normal account limits apply. "
                       "Voice and screen sharing are off. Codex can request a new screen session.")
             if event == "review" and run.review:
+                self.overlay.approval("text_review", f"Send “{value}” to Codex?",
+                                      "Voice and screen sharing are off. Codex can request a new screen session.")
                 self.text_panel.set_visible(False)
                 self.inputs.set_visible(False)
                 self.disclosure.set_visible(False)
@@ -1903,7 +1965,7 @@ class Panel:
                 self.primary.set_sensitive(True)
                 self.primary.set_label("Send to Codex")
                 self.secondary.set_label("Discard")
-                self.window.present()
+                self.surface()
             return False
         if run.session.closed.is_set():
             return False
@@ -1913,6 +1975,9 @@ class Panel:
             self.message.set_text(value)
         elif event == "meter":
             peak, partial = value
+            self.overlay.level(peak)
+            if partial and not partial.startswith("Very low input"):
+                self.overlay.partial(partial.replace("[unk]", "…"))
             self.meter.set_value(peak)
             for bar, height in self.bars:
                 bar.set_size_request(7, int(height * (0.65 + peak)))
@@ -1933,7 +1998,18 @@ class Panel:
             self.state.set_text("Paused" if paused else "Mic on  •  English")
             self.primary.set_label("Resume microphone" if paused else "Pause")
             self.primary.set_sensitive(True)
-            if event in ("preview", "task_preview", "dictate", "show"):
+            if event == "task_preview":
+                self.overlay.final(value)
+                self.overlay.approval("voice_preview", f"Run “{value}”?", "Say “confirm” or “cancel” within 20 seconds.")
+            elif event == "preview":
+                site = "YouTube" if run.request and run.request.kind == "search youtube" else "Google"
+                self.overlay.approval("voice_preview", f"Search {site} for “{value}”?",
+                                      "Say “confirm” or “cancel” within 20 seconds.")
+            elif self.overlay.pending() and self.overlay.pending()["kind"] == "voice_preview":
+                self.overlay.resolve("cancel", "Request closed.")
+            if event in ("preview", "task_preview"):
+                self.surface()
+            elif event in ("dictate", "show"):
                 self.window.present()
             if event == "task_preview":
                 value = f"Send to Codex? “{value}”  Say “confirm” or “cancel” within 20 seconds."
@@ -1949,10 +2025,193 @@ class Panel:
             self.message.set_text(value)
         return False
 
+    # ---- live desktop overlay ---------------------------------------------------------
+    def overlay_idle(self):
+        if not (self.job or self.current or self.requesting or self.paused_job or self.online_request):
+            self.overlay.idle()
+        return False
+
+    def overlay_command(self, action, argument):
+        """Commands from the overlay. They run the same code as this window's controls."""
+        if self.closing:
+            return False, "OpenSky is closing."
+        if action == "show":
+            self.window.present()
+            return True, ""
+        if action in ("approve", "reject", "cancel"):
+            request = self.overlay.pending(argument)
+            if not request:
+                return False, "That request is no longer waiting."
+            return self.answer_approval(request, action)
+        if action == "stop":
+            if self.job or self.online_request or self.current or self.requesting or self.dictation:
+                self.bar_stop()
+                return True, "Stopping…"
+            if self.paused_job:
+                self.stop_job()
+                return True, "Task stopped."
+            return False, "Nothing is running."
+        if action == "pause":
+            if self.job and not isinstance(self.job, LinuxJob) and not self.job.pause.is_set() and not self.overlay.pending():
+                self.toggle_pause()
+                return True, "Pausing…"
+            return False, "Nothing to pause."
+        if action == "resume":
+            if not self.job and self.paused_job and not self.requesting:
+                if self.overlay.pending():
+                    self.overlay.resolve("cancel", "Resumed without approval.")
+                self.overlay.resumed()
+                self.toggle_pause()
+                return True, "Resuming…"
+            return False, "Nothing to resume."
+        if action == "instruct":
+            return self.overlay_instruct(" ".join(argument.split()))
+        if action in ("mic", "voice"):
+            return self.overlay_mic(toggle=action == "mic")
+        return False, "Unknown command."
+
+    def answer_approval(self, request, action):
+        kind, job, hub = request["kind"], self.job, self.overlay
+        stale = (False, "That request is no longer waiting.")
+        if kind == "access":
+            if not isinstance(job, LinuxJob) or job.cancel.is_set():
+                return stale
+            hub.resolve(action, "Allowed." if action == "approve" else "Declined.")
+            self.toggle_pause() if action == "approve" else self.stop_job()
+        elif kind == "switch":
+            if not isinstance(job, VoiceJob) or not job.pending:
+                return stale
+            if action == "approve":
+                if not (job.ready.is_set() and job.finished.is_set()):
+                    return False, "Still stopping the current task. Try again in a moment."
+                hub.resolve("approve", "Switching tasks…")
+                job.confirmed = True
+            else:
+                hub.resolve(action, "Switch cancelled.")
+                job.worker.pause.set()
+                job.pause.set()
+        elif kind == "review":
+            previous = self.paused_job
+            if job or not previous or self.requesting:
+                return stale
+            worker = previous.worker if isinstance(previous, VoiceJob) else previous
+            if action == "approve":
+                hub.resolve("approve", "Approved once. Resuming…")
+                self.approve_next = (1, worker.review_action or "the blocked sensitive action")
+                self.toggle_pause()
+            elif action == "reject":
+                hub.resolve("reject", "Declined. The task stays paused.")
+                hub.paused("Declined. Finish it yourself, resume, or give a new instruction.")
+            else:
+                hub.resolve("cancel", "Task stopped.")
+                self.stop_job()
+        elif kind == "voice_preview":
+            if self.current is None or self.current.session.closed.is_set():
+                return stale
+            hub.resolve(action, "Confirmed." if action == "approve" else "Request cancelled.")
+            self.current.answer(action == "approve")
+        elif kind in ("online_preview", "text_review"):
+            if not self.task.get_visible():
+                return stale
+            if action == "approve":
+                hub.resolve("approve", "Sending…")
+                self.activate()
+            else:
+                hub.resolve(action, "Discarded.")
+                self.cancel()
+        else:
+            return stale
+        return True, ""
+
+    def overlay_instruct(self, text):
+        if not text or not text.isprintable():
+            return False, "Type an instruction first."
+        if len(text) > 1000:
+            return False, "That instruction is too long."
+        run = self.online_request
+        if isinstance(run, ContinuousVoice) and not run.stop.is_set():
+            self.live_event(run, "instruction", (time.monotonic(), text))
+            return True, "Queued." if self.job else "Sent."
+        if self.current is not None or run is not None or self.dictation or self.requesting:
+            return False, "Finish the current voice request first."
+        if self.overlay.pending():
+            return False, "Answer the waiting request first."
+        if self.job:
+            if isinstance(self.job, LinuxJob) or self.job.cancel.is_set():
+                return False, "Wait for the current task to stop."
+            # Same as “actually…”: pause the task, keep the desktop session, then run this.
+            self.queued_instruction = text
+            if not self.job.pause.is_set():
+                self.toggle_pause()
+            return True, "Switching to your new instruction…"
+        if self.paused_job:
+            self.redirect.set_text(text)
+            self.change_task()
+            return True, "Sent."
+        if self.task.get_visible():
+            return False, "Finish the review in OpenSky first."
+        self.entry.set_text(text)
+        self.send_text()
+        return True, "Sent."
+
+    def overlay_mic(self, toggle):
+        run = self.online_request
+        if isinstance(run, ContinuousVoice):
+            if toggle and not run.stop.is_set():
+                run.stop.set()  # Same as saying “stop listening”.
+                return True, "Microphone off."
+            return True, "Already listening."
+        if self.current is not None:
+            if self.resume_visible and self.current.session.paused.is_set():
+                self.activate()
+                return True, "Microphone on."
+            if toggle:
+                self.current.pause()
+                return True, "Microphone muted."
+            return True, "Already listening."
+        if run is not None:
+            if toggle and not run.finish.is_set():
+                run.finish.set()
+                return True, "Finishing…"
+            return False, "Voice request in progress."
+        if self.dictation or self.requesting or self.task.get_visible():
+            return False, "Finish the current request first."
+        choice = list(LANGUAGES.values())[self.language.get_selected()]
+        self.start_online(choice if choice in (TRANSCRIBE, TRANSLATE) else TRANSLATE,
+                          hands_free=self.mode.get_selected() == 0)
+        if self.online_request is None:
+            return False, self.message.get_text() or "Voice could not start."
+        return True, "Starting the microphone…"
+
     def after_action(self, run, message):
         if self.current is run and self.message.get_text() == message:
             self.indicate("Listening…")
         return False
+
+
+def start_overlay_window(hub):
+    """The GTK 3 fallback overlay, only where the GNOME Shell extension cannot run."""
+    if activity.backend() != "window" or hub.registration == 0:
+        return None
+    script = str(Path(__file__).with_name("overlay_window.py"))
+    try:  # An overlay left from a moment ago reconnects instead of a second one starting.
+        reply = hub.connection.call_sync(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+            "GetConnectionUnixProcessID", GLib.Variant("(s)", ("org.opensky.Overlay",)),
+            GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 500, None)
+        pid = reply.unpack()[0]
+        if script in Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0"):
+            hub.trusted_pids.add(pid)
+            return None
+    except (GLib.Error, OSError):
+        pass
+    try:
+        child = subprocess.Popen(["/usr/bin/python3", "-I", script],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    except OSError:
+        return None
+    hub.trusted_pids.add(child.pid)
+    return child
 
 
 def main():
@@ -1964,9 +2223,16 @@ def main():
             application.panel = Panel(application)
             panel = application.panel
             panel.bar = topbar.TopBar(panel.window.present, panel.bar_stop, panel.bar_cancel)
+            panel.overlay_window = start_overlay_window(panel.overlay)
             panel.indicate()
             GLib.idle_add(panel.listen_on_open)
-            application.connect("shutdown", lambda *_: panel.bar.close())
+
+            def shutdown(*_):
+                panel.bar.close()
+                panel.overlay.close()
+                if panel.overlay_window and panel.overlay_window.poll() is None:
+                    panel.overlay_window.terminate()
+            application.connect("shutdown", shutdown)
         application.panel.window.present()
     app.connect("activate", show)
     return app.run(None)

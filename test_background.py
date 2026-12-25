@@ -99,7 +99,8 @@ print(json.dumps(dict(type='turn.completed')))
 """
         with patch.object(background,'command',return_value=[sys.executable,'-c',code]):
             self.job.run()
-        self.assertEqual(self.events, [('progress','Checking desktop access'), ('finished','Ready')])
+        self.assertEqual(self.events, [('action', ('started', 'desktop_status', {})),
+                                       ('progress','Checking desktop access'), ('finished','Ready')])
 
     def test_interruption(self):
         for mode in ('stopped', 'paused'):

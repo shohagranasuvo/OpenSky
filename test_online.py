@@ -280,7 +280,7 @@ class HandsFree(unittest.TestCase):
         self.run = continuous.ContinuousVoice("mic", online.TRANSLATE, Mock(), lambda: True)
         self.run.source = 7
         self.panel = Mock(online_request=self.run, job=None, requesting=None, closing=False,
-                          memory=Conversation(), recent=[])
+                          memory=Conversation(), recent=[], queued_instruction=None, approve_next=None)
         self.panel.memory.continuous = True
         self.panel.interrupt_voice = lambda *args: Panel.interrupt_voice(self.panel, *args)
         self.panel.last_progress = Panel.last_progress

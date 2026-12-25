@@ -1,0 +1,131 @@
+/* OpenSky Live Activity. Dark glass capsule; the state colour lives on the ring, dot, badge and wave. */
+.opensky-overlay { spacing: 6px; }
+
+.opensky-capsule {
+  border-radius: 999px;
+  padding: 5px 14px 5px 5px;
+  background-color: rgba(14, 20, 33, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
+  color: #eef3ff;
+  min-width: 260px;
+  max-width: 560px;
+  transition-duration: 160ms;
+}
+.opensky-capsule:hover { background-color: rgba(22, 30, 48, 0.94); border-color: rgba(255, 255, 255, 0.18); }
+.opensky-capsule-row { spacing: 9px; }
+
+.opensky-ring {
+  border-radius: 999px;
+  padding: 4px;
+  border: 2px solid #8a8f98;
+  background-color: rgba(255, 255, 255, 0.06);
+}
+.opensky-dot { width: 8px; height: 8px; border-radius: 999px; background-color: #8a8f98; }
+.opensky-badge { font-size: 9pt; font-weight: bold; color: #8a8f98; }
+.opensky-message { font-size: 10pt; color: #eef3ff; max-width: 330px; }
+.opensky-wave { width: 64px; height: 18px; color: #22d3ee; }
+.opensky-status-icon { color: rgba(238, 243, 255, 0.55); }
+.opensky-status-icon.mic-live { color: #22d3ee; }
+.opensky-status-icon.mic-muted { color: #f59e0b; }
+.opensky-control-icon { color: #60a5fa; }
+
+/* States */
+.state-idle .opensky-ring { border-color: #8a8f98; }
+.state-idle .opensky-dot { background-color: #8a8f98; }
+.state-listening .opensky-ring { border-color: #22d3ee; }
+.state-listening .opensky-dot { background-color: #22d3ee; }
+.state-listening .opensky-badge { color: #22d3ee; }
+.state-processing .opensky-ring { border-color: #a78bfa; }
+.state-processing .opensky-dot { background-color: #a78bfa; }
+.state-processing .opensky-badge { color: #c4b5fd; }
+.state-executing .opensky-ring { border-color: #3b82f6; }
+.state-executing .opensky-dot { background-color: #3b82f6; }
+.state-executing .opensky-badge { color: #93c5fd; }
+.state-speaking .opensky-ring { border-color: #2dd4bf; }
+.state-speaking .opensky-dot { background-color: #2dd4bf; }
+.state-speaking .opensky-badge { color: #5eead4; }
+.state-waiting_for_input .opensky-ring { border-color: #38bdf8; }
+.state-waiting_for_input .opensky-dot { background-color: #38bdf8; }
+.state-waiting_for_input .opensky-badge { color: #7dd3fc; }
+.state-waiting_for_approval.opensky-capsule { border-color: rgba(245, 158, 11, 0.65); }
+.state-waiting_for_approval .opensky-ring { border-color: #f59e0b; }
+.state-waiting_for_approval .opensky-dot { background-color: #f59e0b; }
+.state-waiting_for_approval .opensky-badge { color: #fbbf24; }
+.state-paused .opensky-ring { border-color: #fb923c; }
+.state-paused .opensky-dot { background-color: #fb923c; }
+.state-paused .opensky-badge { color: #fdba74; }
+.state-completed .opensky-ring { border-color: #22c55e; }
+.state-completed .opensky-dot { background-color: #22c55e; }
+.state-completed .opensky-badge { color: #4ade80; }
+.state-error.opensky-capsule { border-color: rgba(239, 68, 68, 0.6); }
+.state-error .opensky-ring { border-color: #ef4444; }
+.state-error .opensky-dot { background-color: #ef4444; }
+.state-error .opensky-badge { color: #f87171; }
+.state-disconnected.opensky-capsule { background-color: rgba(30, 33, 40, 0.80); }
+.state-disconnected .opensky-ring { border-color: #4b5563; }
+.state-disconnected .opensky-dot { background-color: #4b5563; }
+.state-disconnected .opensky-badge { color: #9ca3af; }
+.state-disconnected .opensky-message { color: #9ca3af; }
+
+/* Expanded panel */
+.opensky-panel {
+  width: 440px;
+  border-radius: 18px;
+  padding: 14px 16px 12px;
+  spacing: 10px;
+  background-color: rgba(14, 20, 33, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+  color: #eef3ff;
+}
+.opensky-field { spacing: 2px; }
+.opensky-field-title { font-size: 8pt; font-weight: bold; color: rgba(238, 243, 255, 0.5); }
+.opensky-field-value { font-size: 10pt; color: #eef3ff; }
+.opensky-timeline { spacing: 3px; }
+.opensky-timeline-item { font-size: 9pt; color: rgba(238, 243, 255, 0.72); }
+
+.opensky-approval {
+  spacing: 8px;
+  padding: 12px;
+  border-radius: 14px;
+  background-color: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+.opensky-approval-title { font-size: 11pt; font-weight: bold; color: #fde68a; }
+.opensky-approval-detail { font-size: 9pt; color: rgba(254, 243, 199, 0.85); }
+
+.opensky-buttons { spacing: 8px; }
+.opensky-button {
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-weight: bold;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #eef3ff;
+}
+.opensky-button:hover, .opensky-button:focus { background-color: rgba(255, 255, 255, 0.16); }
+.opensky-approve { background-color: #16a34a; color: #ffffff; }
+.opensky-approve:hover, .opensky-approve:focus { background-color: #22c55e; }
+.opensky-reject { background-color: rgba(239, 68, 68, 0.22); color: #fecaca; }
+.opensky-reject:hover, .opensky-reject:focus { background-color: rgba(239, 68, 68, 0.36); }
+
+.opensky-input-row { spacing: 8px; }
+.opensky-entry {
+  border-radius: 10px;
+  padding: 7px 10px;
+  background-color: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #eef3ff;
+  caret-color: #22d3ee;
+}
+.opensky-entry:focus { border-color: #22d3ee; }
+.opensky-icon-button {
+  border-radius: 999px;
+  padding: 7px;
+  color: #eef3ff;
+  background-color: rgba(255, 255, 255, 0.06);
+}
+.opensky-icon-button:hover, .opensky-icon-button:focus { background-color: rgba(255, 255, 255, 0.16); }
+.opensky-stop { background-color: rgba(239, 68, 68, 0.85); color: #ffffff; }
+.opensky-stop:hover, .opensky-stop:focus { background-color: #ef4444; }
+.opensky-hint { font-size: 8.5pt; color: rgba(238, 243, 255, 0.6); }
