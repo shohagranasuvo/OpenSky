@@ -18,6 +18,16 @@ Type or speak a task in a native GTK 4 window on Ubuntu. Use **Drive** for direc
 
 **Ctrl+Alt+X ends a running task.** With OpenSky focused, you can also press Escape twice within 0.7 seconds. In Drive, moving the mouse or using the keyboard during automation pauses the task.
 
+## Online voice and translation
+
+Choose **Online voice** on the home screen. Select your microphone, then choose **Online · Speech to text** to keep the original language or **Online · Translate to English** for an English request. Click **Start online**, speak one short instruction, then pause for one second or click **Finish speaking**.
+
+![Online voice with a microphone selector, speech mode and Start online button](docs/images/online.png)
+
+For example, say “আমার কম্পিউটারে ক্যালকুলেটর খুলে দাও” in translation mode. Check that the preview asks to open Calculator. In Drive, say **confirm** or **cancel** in English within 20 seconds. You can also edit the request and press Enter. Spoken confirmation keeps local voice controls available during the task and for 15 seconds afterward. The **Run task** button uses text only.
+
+**Privacy**. Starting online voice sends one clip of up to 18 seconds to OpenAI using your Codex sign-in. Account usage limits apply. OpenSky closes the microphone before sending and gives the transcription request no desktop tools. Only a separately confirmed task can run. Cancelling after upload discards the result but cannot recall the audio. For local speech recognition, choose **English commands** or an offline dictation language instead.
+
 ## Follow the blue icon
 
 On Ubuntu GNOME, look for the blue OpenSky icon on the right of the top bar. It shows short updates like **Listening…**, **Checking screen**, **Typing** and **Paused**. When a spoken Drive task starts, OpenSky minimizes if the indicator is connected. Click the icon and choose **Show OpenSky** for details or **Stop task and sharing** to end access. The panel never displays dictated text or screen contents.
@@ -78,7 +88,7 @@ Open the history icon and turn off **Use recent context for follow-ups** to disc
 | Ask Codex | Lets you dictate and edit a request before sending it. |
 | Pause or stop | Pauses listening or ends the session. During local voice pause, screen sharing stays on until stopped. |
 
-“Sky” is optional. Speak one instruction at a time. Within eight seconds of scrolling, “again” repeats the scroll and “a little more” repeats half the distance. Direct commands are English only. For dictation, pick a language, speak one task and check the transcript before pressing Enter. This works in Drive, Guide, Dry Run and Background. Nearby people or audio from your speakers may trigger a command.
+“Sky” is optional. Speak one instruction at a time. Within eight seconds of scrolling, “again” repeats the scroll and “a little more” repeats half the distance. Direct commands are English only. For local dictation, pick a language, speak one task and check the transcript before pressing Enter. This works in Drive, Guide, Dry Run and Background. Nearby people or audio from your speakers may trigger a command.
 
 ## Permissions and privacy
 

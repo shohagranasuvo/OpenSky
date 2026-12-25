@@ -14,6 +14,7 @@ from interrupt import shortcut, subscribe_stop
 from portal import Session
 import permissions
 import topbar
+from online_voice import OnlineVoice, TRANSCRIBE, TRANSLATE
 from background import Job
 from conversation import Conversation
 from linux_engine import LinuxJob, MODES, ENGINE, PROVIDERS, validate
@@ -36,7 +37,8 @@ def button(title, fn, css=None):
     return widget
 
 
-LANGUAGES = {"English commands": "en", "English dictation": "en",
+LANGUAGES = {"English commands": "en", "Online · Speech to text": TRANSCRIBE,
+             "Online · Translate to English": TRANSLATE, "English dictation": "en",
              "বাংলা · Bengali": "bn", "Hindi": "hi", "Español": "es", "Français": "fr",
              "Deutsch": "de", "Português": "pt", "Italiano": "it", "Arabic": "ar",
              "Chinese": "zh", "Japanese": "ja", "Korean": "ko", "Russian": "ru"}
@@ -49,6 +51,7 @@ class Panel:
         self.recent = []
         self.memory = Conversation()
         self.dictation = None
+        self.online_request = None
         self.grant = None
         self.requesting = None
         self.job = None
@@ -175,6 +178,8 @@ class Panel:
         row.append(self.connect_button)
         self.talk_button = button("Set up voice", self.voice_setup)
         row.append(self.talk_button)
+        self.online_button = button("Online voice", self.online_setup)
+        row.append(self.online_button)
         self.options.append(row)
         self.target = Gtk.Entry(placeholder_text="Optional private window · app name or pid:1234")
         self.options.append(self.target)
@@ -206,8 +211,7 @@ class Panel:
         self.task = Gtk.Entry(placeholder_text="Review your task")
         self.task.connect("activate", lambda *_: self.activate())
         self.tray.append(self.task)
-        self.disclosure = centered("Shortcuts and supported browser requests start immediately. Other tasks need “confirm”. "
-                                   "The mic stays on for corrections during Drive and 15 seconds after.", "note")
+        self.disclosure = centered("", "note")
         self.tray.append(self.disclosure)
         self.scope = centered("Codex can see the screen and control input during tasks. OpenSky remembers access where supported. End sharing anytime.", "note")
         self.tray.append(self.scope)
@@ -284,6 +288,7 @@ class Panel:
                                          "Optional private window · app name or pid:1234")
         self.connect_button.set_visible(n == 0 and not self.grant)
         self.talk_button.set_visible(n == 0)
+        self.online_button.set_visible(n == 0)
         self.entry.set_visible(n != 4)
         self.mic_button.set_visible(n != 4)
         self.send.set_sensitive(n == 4 or bool(self.entry.get_text().strip()))
@@ -488,6 +493,8 @@ class Panel:
             job = LinuxJob(text, emit, mode, provider, target)
         else:
             job = VoiceJob(text, emit, voice) if voice else Job(text, emit, history)
+        if isinstance(voice, OnlineVoice):
+            voice.session = session
         if voice:
             self.footer.set_text("Say “stop”, “pause” or “actually…” to change tasks")
         job.scope = (mode, provider, target) if external else (mode,)
@@ -686,6 +693,11 @@ class Panel:
             self.entry.set_text(self.command_label.get_text())
             self.idle("Review the request before sending again.")
 
+    def online_setup(self):
+        if list(LANGUAGES.values())[self.language.get_selected()] not in (TRANSCRIBE, TRANSLATE):
+            self.language.set_selected(1)
+        self.voice_setup()
+
     def voice_setup(self):
         self.text_panel.set_visible(False)
         self.tray.set_visible(True)
@@ -704,6 +716,21 @@ class Panel:
         self.scope.set_visible(not dictating)
         self.desktop_only.set_visible(not dictating and not self.grant)
         self.disclosure.set_visible(not dictating)
+        online = list(LANGUAGES.values())[self.language.get_selected()]
+        if online in (TRANSCRIBE, TRANSLATE):
+            self.title.set_text("Online voice")
+            if self.devices:
+                self.message.set_text("Speak in any language. Review the English translation." if online == TRANSLATE
+                                      else "Speak naturally. Keep your words in the original language.")
+            self.disclosure.set_visible(True)
+            self.disclosure.set_text("Sends one voice clip to OpenAI using your Codex sign-in. Account limits apply."
+                                     + (" Drive listens locally for “confirm” after showing your words." if not self.mode.get_selected() else ""))
+            self.footer.set_text("Up to 18 seconds  ·  No screen needed for transcription")
+            self.primary.set_label("Start online")
+            return
+        self.footer.set_text("Ctrl+Alt+X stops sharing")
+        self.disclosure.set_text("Shortcuts and supported browser requests start immediately. Other tasks need “confirm”. "
+                                 "The mic stays on for corrections during Drive and 15 seconds after.")
         if dictating:
             self.title.set_text("Dictate a task")
             self.primary.set_label("Start microphone")
@@ -780,6 +807,94 @@ class Panel:
             self.message.set_text(f"Voice unavailable — {error}")
         self.primary.set_sensitive(bool(self.devices))
 
+    def start_online(self, mode):
+        device = self.devices[self.mic.get_selected()]
+        drive = self.mode.get_selected() == 0
+        bus = self.window.get_application().get_dbus_connection()
+        def emit(event, value):
+            GLib.idle_add(self.online_update, run, event, value)
+        run = self.online_request = OnlineVoice(device, mode, emit, Session().unlocked)
+        self.dictation = run.stop
+        subscription = subscribe_stop(bus, run.stop)
+        self.language.set_visible(False)
+        self.inputs.set_visible(False)
+        self.primary.set_sensitive(False)
+        self.primary.set_label("Finish speaking")
+        self.secondary.set_label("Cancel")
+        self.message.set_text("Starting the microphone…")
+        self.indicate("Starting mic")
+
+        def finish(spoken, error):
+            bus.signal_unsubscribe(subscription)
+            self.online_request = self.dictation = None
+            if self.closing:
+                self.window.close()
+                return False
+            visible = self.task.get_visible()
+            text = self.task.get_text().strip() if visible else run.text
+            approved = run.submit.is_set() or (spoken and text == run.text)
+            if run.stop.is_set() or not run.unlocked():
+                self.idle("Online voice cancelled.")
+            elif text and drive and approved and not error:
+                self.idle("Starting your task…")
+                if spoken and not run.submit.is_set():
+                    self.start_job(text, voice=run)
+                else:
+                    self.start_job(text)
+                if not self.job and not self.requesting:
+                    self.entry.set_text(text)
+            else:
+                self.idle(error or "Review the words, then press Enter to send.")
+                if text:
+                    self.entry.set_text(text)
+                    self.entry.set_position(-1)
+            return False
+
+        def worker():
+            spoken, error = False, ""
+            try:
+                if run.record() and drive and not run.stop.is_set():
+                    spoken = run.confirm()
+            except Exception as exc:
+                error = str(exc) if isinstance(exc, RuntimeError) else "Online voice unavailable. Check Codex and the microphone."
+            GLib.idle_add(finish, spoken, error)
+        threading.Thread(target=worker, name="opensky-online-voice").start()
+
+    def online_update(self, run, event, value):
+        if self.online_request is not run or run.stop.is_set():
+            return False
+        if event == "listening":
+            self.state.set_text("Mic on")
+            self.title.set_text("Listening…")
+            self.indicate("Listening…")
+            self.message.set_text("Pause for a second when you finish speaking.")
+            self.primary.set_sensitive(not run.finish.is_set())
+            self.meter.set_visible(True)
+            self.meter.set_value(value)
+        elif event == "sending":
+            self.meter.set_visible(False)
+            self.state.set_text("Mic off")
+            status = "Translating…" if value == TRANSLATE else "Transcribing…"
+            self.indicate(status)
+            self.title.set_text(status)
+            self.message.set_text("Waiting for OpenAI. No desktop action has started.")
+            self.primary.set_sensitive(False)
+            self.primary.set_label("Please wait")
+        elif event == "preview":
+            self.state.set_text("Local mic on")
+            self.indicate("Say confirm")
+            self.title.set_text("Review your task")
+            self.message.set_text("Say “confirm” or “cancel” in English within 20 seconds. You can also edit the text and press Enter.")
+            self.disclosure.set_text("Drive can see and control your desktop. Spoken confirmation keeps local voice controls on during the task and for 15 seconds after.")
+            self.footer.set_text("Run task uses text only  ·  Ctrl+Alt+X stops")
+            self.primary.set_label("Run task")
+            self.primary.set_sensitive(True)
+            self.task.set_text(value)
+            self.task.set_visible(True)
+            self.window.present()
+            run.reviewed.set()
+        return False
+
     def dictate(self):
         from voice import Decoder, listen
         from contextlib import closing
@@ -832,9 +947,23 @@ class Panel:
         threading.Thread(target=record, name="opensky-dictate").start()
 
     def activate(self):
-        if self.language.get_visible() and (self.mode.get_selected() != 0 or self.language.get_selected() != 0):
-            self.dictate()
+        if self.online_request:
+            if self.task.get_visible():
+                if not self.task.get_text().strip():
+                    return
+                self.online_request.submit.set()
+            else:
+                self.online_request.finish.set()
+            self.primary.set_sensitive(False)
             return
+        if self.language.get_visible():
+            choice = list(LANGUAGES.values())[self.language.get_selected()]
+            if choice in (TRANSCRIBE, TRANSLATE):
+                self.start_online(choice)
+                return
+            if self.mode.get_selected() != 0 or self.language.get_selected() != 0:
+                self.dictate()
+                return
         if self.task.get_visible():
             task = self.task.get_text().strip()
             if task and task.isprintable():

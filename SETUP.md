@@ -83,6 +83,12 @@ This downloads and verifies the multilingual Whisper base model (about 141 MiB).
 3. Try **open Brave and play YouTube**. For a custom request, wait for the preview and say **confirm** or **cancel** within 20 seconds. Review the transcript carefully. Audio from nearby people or speakers can trigger commands.
 4. To change direction, say **actually, open Facebook**. Wait for **Confirm switch** and say **confirm**. Say **stop** to end control.
 
+## Online speech recognition
+
+Use **Online voice** in Drive or the microphone menu in Guide, Dry Run or Background. Select transcription or English translation, then click **Start online**. This uses the installed Codex app server and requires an audio-capable model on your account. OpenSky selects an available audio model automatically. The online path was tested with Codex CLI 0.180.0 signed in through ChatGPT. Your account and network must support it.
+
+In Drive, confirm the preview by voice or edit it and click **Run task**. If you miss the 20-second window, check the text box and press Enter. In the other modes, review and send the transcription as a typed task. To submit another clip, start online voice again. Commands during execution, including **stop**, still use local English recognition.
+
 ## Remembering permissions
 
 After the first approval, the GTK app reuses the Drive connection and requests a replacement token from Ubuntu each time it reconnects. It never retries a declined dialog automatically. The standalone MCP server and connection checker keep their original, temporary behavior.
@@ -99,6 +105,7 @@ After the first approval, the GTK app reuses the Drive connection and requests a
 | Desktop approval unavailable | Close any older OpenSky window. Launch the updated GTK app, choose a desktop mode and approve Ubuntu’s screen picker. A declined request does not run. |
 | No screen picker | Check that you are in a GNOME Wayland desktop session. Run `./OpenSky --check`. Run `.venv/bin/python -I check_connection.py` to request a temporary screen connection, report its size and close it without sending input. |
 | Microphone unavailable | Check Ubuntu Settings → Sound, unmute the desired input and refresh the device list. Use Desktop only if you prefer text. |
+| Online voice unavailable | Check your connection and Codex sign-in. If the account lists no audio model, use local speech or text input. |
 | Very low input or wrong microphone | Select the digital microphone or headset in OpenSky and check the level in Ubuntu Settings → Sound. Playback monitors and unplugged ports are excluded. |
 | No blue icon | Install the AppIndicator package from step 1. Enable Ubuntu AppIndicators in Extensions and restart OpenSky. Other desktops may show only the icon. |
 | Voice works but an AI task fails | Check `codex login status` and your connection. Confirm the transcript before the timeout. |
@@ -120,7 +127,7 @@ From the checkout, run these tests without opening your microphone or sharing yo
 
 ```bash
 # Optional: install flite to run synthesized speech tests too.
-for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py test_engine.py test_permissions.py test_context.py test_speech.py; do
+for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py test_engine.py test_permissions.py test_context.py test_speech.py test_online.py; do
   .venv/bin/python -I "$suite" || break
 done
 ```
