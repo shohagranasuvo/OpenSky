@@ -296,6 +296,35 @@ def main():
         faded = orange_near(shot(session, "03c-companion-faded"), 900, 420)
         check("companion fades after landing", faded < 5, f"{faded} orange pixels")
 
+        # Guide ink: Freefall's draw lines, parsed by its own parser, drawn by the extension.
+        import fastdrive
+        engine = Path.home() / ".local/share/opensky-engines/freefall-v0.3.1"
+        screen = session.logical or session.native
+        for line in ['box 160 300 220 70 "Search field" color=blue', 'arrow 520 520 420 380 "click here"',
+                     'step 1 700 300 "first"', 'card 820 480 "Two steps:\\n1. Open Settings\\n2. Pick Wi-Fi"',
+                     'circle 1050 300 40']:
+            spec = fastdrive.drawing(line, screen, screen, engine)
+            check(f"draw line parsed: {line.split()[0]}", spec is not None, str(spec)[:80])
+            if spec:
+                hub.draw(spec)
+        pump(1.0)
+        drawn = shot(session, "03e-guide-ink")
+
+        def colour_in(path, box, test):
+            from PIL import Image
+            with Image.open(path) as image:
+                sx = image.width / screen[0]
+                crop = image.convert("RGB").crop(tuple(int(v * sx) for v in box))
+                return sum(1 for pixel in crop.getdata() if test(*pixel))
+        blue = colour_in(drawn, (150, 290, 390, 380), lambda r, g, b: b > 200 and r < 90)
+        check("box drawn in its colour", blue > 150, f"{blue} blue pixels")
+        orange = colour_in(drawn, (410, 370, 530, 530), lambda r, g, b: r > 200 and 60 < g < 160 and b < 110)
+        check("arrow drawn in canopy", orange > 60, f"{orange} orange pixels")
+        hub.draw(fastdrive.drawing("clear", screen, screen, engine))
+        pump(.6)
+        cleared = colour_in(shot(session, "03f-guide-clear"), (150, 290, 390, 380), lambda r, g, b: b > 200 and r < 90)
+        check("clear removes drawings", cleared < 10, f"{cleared} blue pixels")
+
         # Confirmation pill at the step: Skip and Now, a countdown, and no panel pop-up.
         asked = hub.approval("confirm", "Allow OpenSky to click “Delete”?", "Fast Drive stopped.",
                              countdown=60, at=(700, 360))

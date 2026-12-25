@@ -472,6 +472,58 @@ class Frames:
 
 # ---------------------------------------------------------------- the job
 
+DRAW_VERBS = {"box", "highlight", "circle", "ellipse", "line", "arrow", "stroke", "step", "label", "card",
+              "text", "pen", "marker", "erase", "answer", "clear", "point_at"}
+SCALED = ("x", "y", "w", "h", "r", "x1", "y1", "x2", "y2")
+# First words that can start a drawing line (Freefall's verbs, aliases and `ink ` prefix).
+DRAW_WORDS = DRAW_VERBS | {"point", "ink", "rect", "rectangle", "oval", "polyline", "highlighter", "badge",
+                           "eraser", "callout"}
+
+
+def freefall_parser(engine=None):
+    """Freefall's own line parser from the installed engine (pure Python), so drawings are read
+    exactly as the brain writes them. None when the engine is missing."""
+    import sys
+    site = Path(engine or BRAIN.engine) / "python/lib/python3.12/site-packages"
+    if not (site / "freefall/commands.py").is_file():
+        return None
+    if str(site) not in sys.path:
+        sys.path.append(str(site))  # appended: never shadows OpenSky's own modules
+    try:
+        from freefall import commands
+    except Exception:
+        return None
+    return commands
+
+
+def drawing(line, frame, screen, engine=None):
+    """A drawing line as {shape, ...} in screen pixels, or None when it is not a drawing."""
+    parser = freefall_parser(engine)
+    if parser is None:
+        return None
+    try:
+        parsed = parser.parse_line(line, width=frame[0], height=frame[1])
+    except Exception:
+        return None
+    if parsed is None or getattr(parsed, "verb", None) not in DRAW_VERBS:
+        return None
+    kx, ky = screen[0] / frame[0], screen[1] / frame[1]
+    spec = {"shape": "point" if parsed.verb == "point_at" else parsed.verb}
+    for key, value in parsed.args.items():
+        if key in SCALED and isinstance(value, (int, float)):
+            value = round(value * (ky if key in ("y", "h", "y1", "y2") else kx), 1)
+            if key == "r":
+                value = round(parsed.args[key] * (kx + ky) / 2, 1)
+        elif key in ("points", "moves") and isinstance(value, list):
+            value = [[round(px * kx, 1), round(py * ky, 1)] for px, py in value]
+        elif key in ("text", "label"):
+            value = str(value)[:600]
+        elif key not in ("n", "color", "keep", "id", "width", "straight", "speed", "icon"):
+            continue
+        spec[key] = value
+    return spec
+
+
 def focus_reader():
     """elements.focus, or None where the accessibility bus is missing."""
     try:
@@ -485,9 +537,10 @@ class FastJob(Job):
     """A Drive task planned by the Freefall brain. Same contract as Job: emit(kind, value)."""
     engine = "fast"
 
-    def __init__(self, task, emit, history=()):
+    def __init__(self, task, emit, history=(), mode="drive"):
         super().__init__(task, emit, history)
         self.brain = BRAIN
+        self.mode = mode if mode in ("drive", "guide") else "drive"
         self.answers, self.approvals = {}, {}
         self.pending_confirm = None
         self.ws = None
@@ -605,12 +658,12 @@ class FastJob(Job):
         nonce = secrets.token_hex(24)
         with connect(url, max_size=32 * 1024 * 1024, open_timeout=8) as ws:
             self.ws = ws
-            self.send("session.create", client="OpenSky/linux", platform="linux", mode="drive",
+            self.send("session.create", client="OpenSky/linux", platform="linux", mode=self.mode,
                       modes=["dry-run", "drive", "guide"], drive_consent=True, confirmations=True,
                       capture="screen", input_backend="gnome-remote-desktop",
                       displays=[{"id": 1, "width_pt": logical[0], "height_pt": logical[1],
                                  "scale": session.native[0] / logical[0], "origin": [0, 0]}],
-                      capabilities=[], owner_nonce=nonce, owner_proof=owner_proof(token, OWNER_APP, nonce))
+                      capabilities=["draw"], owner_nonce=nonce, owner_proof=owner_proof(token, OWNER_APP, nonce))
             created = json.loads(ws.recv(timeout=15))
             if created.get("type") == "error":
                 raise RuntimeError(created.get("data", {}).get("message", "The planner refused the session."))
@@ -770,6 +823,15 @@ class FastJob(Job):
             except LineError:
                 verb = "?"
             previous = verb
+            spec = None
+            if verb in DRAW_WORDS:
+                spec = drawing(cmd.get("line", ""), executor.size,
+                               executor.desktop.logical or executor.desktop.native, self.brain.engine)
+            if spec is not None:
+                self.emit("draw", spec)
+                self.lines[-1][1] = "drawn"
+                results.append({"cmd_id": cmd["cmd_id"], "ok": True, "at": self.now()})
+                continue
             self.emit("action", ("started", "freefall_" + verb, {}))
             try:
                 executor.run(cmd)

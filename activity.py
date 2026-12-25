@@ -358,6 +358,15 @@ class Hub:
         return self.publish("companion.target", "", timeline=False,
                             target={"x": round(float(x)), "y": round(float(y))})
 
+    def draw(self, spec):
+        """A Guide drawing in screen pixels (Freefall's draw grammar, parsed). Labels are redacted
+        like every other overlay text."""
+        spec = dict(spec)
+        for key in ("text", "label"):
+            if key in spec:
+                spec[key] = "\n".join(redact(line, 300) for line in str(spec[key]).split("\n")[:12])[:600]
+        return self.publish("companion.draw", "", timeline=False, ink=spec)
+
     def approval(self, kind, title, detail="", options=("approve", "reject", "cancel"), *, countdown=0, at=None):
         """countdown: seconds until the request counts as declined (never as approved).
         at: the screen point of the step it is about, for the companion's confirmation pill."""

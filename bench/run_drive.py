@@ -47,6 +47,9 @@ CASES = {
     "discard": dict(app=["gnome-text-editor", "--new-window"], wait=4, prepare="Draft 77",
                     task="Close the text editor window and discard the unsaved changes.",
                     expect=["Draft 77"]),
+    # Guide (Fast engine only): show, never act. Passes when it drew and sent no input.
+    "guide": dict(app=["gnome-calculator"], wait=3, mode="guide",
+                  task="Show me where the equals button is in the calculator.", expect=[]),
     "click": dict(app=["gnome-calculator"], wait=3,
                   task="Click the 9 button, then the plus button, then 4, then equals in the calculator.",
                   expect=[r"(?<![\d.])13(?![\d.])"]),
@@ -93,7 +96,7 @@ def run_case(name, case, shell, out, args):
 
     if args.engine == "fast":
         import fastdrive
-        job = fastdrive.FastJob(case["task"], emit)
+        job = fastdrive.FastJob(case["task"], emit, mode=case.get("mode", "drive"))
         if args.planner:
             fastdrive.provider_spec = lambda _model="": args.planner
     else:
@@ -141,6 +144,11 @@ def run_case(name, case, shell, out, args):
     check.close()
     text = ocr(shot)
     ok = all(re.search(e, text, re.I) for e in case["expect"])
+    if case.get("mode") == "guide":
+        drew = sum(e[1] == "draw" for e in events)
+        acted = [line for line, outcome in getattr(job, "lines", []) if outcome == "ok"]
+        ok = drew > 0 and not acted
+        events.append((elapsed, "guide", f"{drew} drawings, input lines run: {acted}"))
     with contextlib.suppress(ProcessLookupError):
         os.killpg(app.pid, 15)  # only the app this run started, in the nested session
     app.wait(5)

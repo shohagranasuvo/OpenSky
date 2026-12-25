@@ -1023,7 +1023,9 @@ class Panel:
         if self.job:
             return
         mode = MODES[self.mode.get_selected()]
-        external = mode != "drive"
+        # Guide on the Fast engine draws on this screen through the overlay, like Freefall's app.
+        fast_guide = mode == "guide" and fastdrive.settings()["engine"] == "fast" and fastdrive.BRAIN.available()
+        external = mode != "drive" and not fast_guide
         quick = navigation_command(text) if not external and not history else None
         if not external and not history:
             target = direct_request(text)
@@ -1067,6 +1069,8 @@ class Panel:
             job = ShortcutJob(text, emit, quick, voice)
         else:
             engine = FastJob if fastdrive.settings()["engine"] == "fast" and fastdrive.BRAIN.available() else Job
+            if fast_guide:
+                engine = lambda task, emit, history=(): FastJob(task, emit, history, mode="guide")
             job = VoiceJob(text, emit, voice, engine) if voice else engine(text, emit, history)
         if isinstance(voice, OnlineVoice):
             voice.session = session
@@ -1124,6 +1128,10 @@ class Panel:
             if pending and pending["kind"] == "confirm":
                 self.overlay.resolve("reject", "No answer in time. Skipped that step.")
                 self.title.set_text("Working…")
+            return False
+        if kind == "draw":
+            if not job.cancel.is_set():
+                self.overlay.draw(value)
             return False
         if kind == "target":
             if not job.cancel.is_set() and not job.pause.is_set():

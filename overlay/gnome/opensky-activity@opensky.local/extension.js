@@ -9,6 +9,7 @@ import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Mtk from 'gi://Mtk';
 import Pango from 'gi://Pango';
+import PangoCairo from 'gi://PangoCairo';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
@@ -180,6 +181,8 @@ class OpenSkyCompanion extends St.Widget {
         this._state = 'IDLE';
         this._kind = 'canopy';
         this._holding = false;
+        this._pointUntil = 0;
+        this._pointLabel = '';
         this.connect('destroy', () => {
             if (this._tick)
                 GLib.source_remove(this._tick);
@@ -195,10 +198,19 @@ class OpenSkyCompanion extends St.Widget {
             this._drop.colors = STATE_COLORS[kind];
             this._drop.queue_repaint();
         }
-        this._pillLabel.text = word || '';
+        if (!this._pointUntil)
+            this._pillLabel.text = word || '';
         this._pillDot.style = `background-color: ${{canopy: '#FF6233', hold: '#F2A600', cutaway: '#E3365A'}[kind]};`;
         if (['IDLE', 'COMPLETED', 'DISCONNECTED'].includes(state))
             this._hide();
+    }
+
+    pointAt(x, y, label, seconds) {
+        this._pointLabel = label;
+        this._pointUntil = GLib.get_monotonic_time() / 1e6 + seconds;
+        if (label)
+            this._pillLabel.text = label;
+        this.flyTo(x, y);
     }
 
     setConfirm(request, pill) {
@@ -275,6 +287,15 @@ class OpenSkyCompanion extends St.Widget {
         }
         this._pill.set_position(Math.round(px), Math.round(py));
         this._pill.visible = Boolean(this._pillLabel.text);
+        if (this._pointUntil && !this._flight) {
+            if (now < this._pointUntil) {
+                this.opacity = 255;
+                return true;  // Guide points stay up like ink, then fade
+            }
+            this._pointUntil = 0;
+            this._landed = now - DROP.hold;
+            this._pillLabel.text = LABELS[this._state] || '';
+        }
         if (this._holding && !this._flight) {
             this.opacity = 255;
             return false;  // stays at the step until the question is answered
@@ -316,6 +337,329 @@ class OpenSkyCompanion extends St.Widget {
         this._drawTrail(null);
     }
 
+});
+
+// ---- Guide ink: Freefall's DrawLayer, ported ---------------------------------------
+// Drawings from the brain's draw lines (already parsed by Freefall's own parser and turned
+// into screen pixels by OpenSky). Fade after 6 s unless `keep`; at most 24 on screen, 8 kept.
+const INK = {life: 6.0, fade: 0.8, drawOn: 0.45, maxOnScreen: 24, maxKept: 8};
+const NAMED_COLORS = {red: '#FF3B30', orange: '#FF9500', yellow: '#FFCC00', green: '#34C759', mint: '#00C7BE',
+    teal: '#30B0C7', cyan: '#32ADE6', blue: '#007AFF', indigo: '#5856D6', purple: '#AF52DE', pink: '#FF2D55',
+    brown: '#A2845E', gray: '#8E8E93', grey: '#8E8E93', white: '#FFFFFF', black: '#000000'};
+
+export function inkColor(spec) {
+    let hex = NAMED_COLORS[String(spec || '').toLowerCase()] || String(spec || '');
+    if (!/^#([0-9a-f]{6}|[0-9a-f]{8})$/i.test(hex))
+        hex = '#FF6233';  // canopy, Freefall's default ink
+    const v = n => parseInt(hex.slice(n, n + 2), 16) / 255;
+    return [v(1), v(3), v(5), hex.length === 9 ? v(7) : 1];
+}
+
+function inkWidth(spec) {
+    if (spec.width)
+        return Math.max(1, Math.min(24, spec.width));
+    return spec.shape === 'marker' ? 16 : ['arrow', 'stroke', 'pen'].includes(spec.shape) ? 3.5 : 3;
+}
+
+function plainText(text) {
+    return String(text || '').split('\n').map(line => line.replace(/^\s*#{1,6}\s*/, '')
+        .replace(/^\s*[-*]\s+/, '• ').replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1')).join('\n');
+}
+
+export const InkLayer = GObject.registerClass(
+class OpenSkyInkLayer extends St.DrawingArea {
+    _init(companion) {
+        super._init({reactive: false, visible: false});
+        this._companion = companion;
+        this._items = [];
+        this._tick = 0;
+        this.connect('destroy', () => {
+            if (this._tick)
+                GLib.source_remove(this._tick);
+            this._tick = 0;
+        });
+    }
+
+    add(spec) {
+        const now = GLib.get_monotonic_time() / 1e6;
+        if (spec.shape === 'clear') {
+            this._items = [];
+        } else if (spec.shape === 'erase') {
+            this._items = this._items.filter(item => {
+                if (spec.id)
+                    return item.spec.id !== spec.id;
+                const [x, y] = this._anchor(item.spec);
+                return !(x >= spec.x && x <= spec.x + spec.w && y >= spec.y && y <= spec.y + spec.h);
+            });
+        } else if (spec.shape === 'point') {
+            this._companion?.pointAt(spec.x, spec.y, spec.label || '', INK.life);
+            return;
+        } else {
+            if (spec.id)
+                this._items = this._items.filter(item => item.spec.id !== spec.id);
+            this._items.push({spec, born: now, until: spec.keep ? Infinity : now + INK.life});
+            const kept = this._items.filter(item => item.spec.keep);
+            if (kept.length > INK.maxKept)
+                this._items.splice(this._items.indexOf(kept[0]), 1);
+            while (this._items.length > INK.maxOnScreen) {
+                const oldest = this._items.findIndex(item => !item.spec.keep);
+                this._items.splice(oldest >= 0 ? oldest : 0, 1);
+            }
+        }
+        this._place();
+        this.visible = this._items.length > 0;
+        this.queue_repaint();
+        if (this._items.length && !this._tick)
+            this._tick = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 33, () => this._step());
+    }
+
+    clearAll() {
+        this._items = [];
+        this.visible = false;
+        this.queue_repaint();
+    }
+
+    _place() {
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (!monitor)
+            return;
+        this.set_position(monitor.x, monitor.y);
+        this.set_size(monitor.width, monitor.height);
+        this._origin = [monitor.x, monitor.y];
+    }
+
+    _step() {
+        const now = GLib.get_monotonic_time() / 1e6;
+        this._items = this._items.filter(item => now < item.until + INK.fade);
+        if (!this._items.length) {
+            this.visible = false;
+            this._tick = 0;
+            return GLib.SOURCE_REMOVE;
+        }
+        // A few frames past drawOn so the last repaint shows the shape complete.
+        const moving = this._items.some(item => now - item.born < INK.drawOn + 0.1 || now > item.until);
+        if (moving)
+            this.queue_repaint();
+        return GLib.SOURCE_CONTINUE;
+    }
+
+    _anchor(spec) {
+        if ('x1' in spec)
+            return [spec.x1, spec.y1];
+        if (spec.shape === 'circle')
+            return [spec.x, spec.y];
+        return [spec.x ?? 0, spec.y ?? 0];
+    }
+
+    vfunc_repaint() {
+        const cr = this.get_context();
+        const now = GLib.get_monotonic_time() / 1e6;
+        const [ox, oy] = this._origin || [0, 0];
+        cr.translate(-ox, -oy);
+        for (const item of this._items) {
+            const fade = now > item.until ? Math.max(0, 1 - (now - item.until) / INK.fade) : 1;
+            const k = Math.min(1, (now - item.born) / INK.drawOn);
+            if (fade > 0)
+                this._draw(cr, item.spec, k, fade);
+        }
+        cr.$dispose();
+    }
+
+    _stroke(cr, spec, alpha, build) {
+        const [r, g, b] = inkColor(spec.color);
+        const w = inkWidth(spec);
+        cr.setLineCap(Cairo.LineCap.ROUND);
+        cr.setLineJoin(Cairo.LineJoin.ROUND);
+        if (spec.shape === 'marker') {
+            cr.newPath();
+            build();
+            cr.setSourceRGBA(r, g, b, 0.38 * alpha);
+            cr.setLineWidth(w);
+            cr.stroke();
+            return;
+        }
+        // Soft glow, a dark halo for light backgrounds, then the ink (Freefall's three passes).
+        for (const [width, rgba] of [[w + 6, [r, g, b, 0.30]], [w + 2.5, [0, 0, 0, 0.28]], [w, [r, g, b, 1]]]) {
+            cr.newPath();  // never join the previous shape (cairo keeps a current point)
+            build();
+            cr.setSourceRGBA(rgba[0], rgba[1], rgba[2], rgba[3] * alpha);
+            cr.setLineWidth(width);
+            cr.stroke();
+        }
+    }
+
+    _roundRect(cr, x, y, w, h, radius) {
+        const rr = Math.max(0, Math.min(radius, w / 2, h / 2));
+        cr.newSubPath();
+        cr.arc(x + w - rr, y + rr, rr, -Math.PI / 2, 0);
+        cr.arc(x + w - rr, y + h - rr, rr, 0, Math.PI / 2);
+        cr.arc(x + rr, y + h - rr, rr, Math.PI / 2, Math.PI);
+        cr.arc(x + rr, y + rr, rr, Math.PI, 1.5 * Math.PI);
+        cr.closePath();
+    }
+
+    _layout(cr, text, size, weight, maxWidth) {
+        const layout = PangoCairo.create_layout(cr);
+        const font = Pango.FontDescription.from_string(`Ubuntu ${weight} ${size}px`);
+        layout.set_font_description(font);
+        if (maxWidth) {
+            layout.set_width(maxWidth * Pango.SCALE);
+            layout.set_wrap(Pango.WrapMode.WORD_CHAR);
+        }
+        layout.set_text(text, -1);
+        const [, logical] = layout.get_pixel_extents();
+        return [layout, logical.width, logical.height];
+    }
+
+    _pill(cr, text, x, y, color, alpha) {
+        if (!text)
+            return;
+        const [r, g, b] = inkColor(color);
+        const [layout, tw, th] = this._layout(cr, text, 12, 'Semi-Bold', 0);
+        const w = tw + 20, h = th + 8;
+        cr.newPath();
+        this._roundRect(cr, x, y - h / 2, w, h, h / 2);
+        cr.setSourceRGBA(r, g, b, 0.95 * alpha);
+        cr.fillPreserve();
+        cr.setSourceRGBA(1, 1, 1, 0.85 * alpha);
+        cr.setLineWidth(1);
+        cr.stroke();
+        cr.moveTo(x + 10, y - th / 2);
+        cr.setSourceRGBA(1, 1, 1, alpha);
+        PangoCairo.show_layout(cr, layout);
+    }
+
+    _card(cr, text, x, y, width, alpha, title = false) {
+        const [layout, tw, th] = this._layout(cr, plainText(text), title ? 13.5 : 13, 'Medium', width - 24);
+        const w = Math.min(width, tw + 24), h = th + 20;
+        cr.newPath();
+        this._roundRect(cr, x, y, w, h, 10);
+        cr.setSourceRGBA(0.114, 0.122, 0.149, 0.93 * alpha);
+        cr.fillPreserve();
+        cr.setSourceRGBA(1, 1, 1, 0.12 * alpha);
+        cr.setLineWidth(1);
+        cr.stroke();
+        cr.moveTo(x + 12, y + 10);
+        cr.setSourceRGBA(0.953, 0.957, 0.969, alpha);
+        PangoCairo.show_layout(cr, layout);
+    }
+
+    _draw(cr, spec, k, fade) {
+        cr.newPath();
+        const alpha = fade * (spec.shape === 'card' || spec.shape === 'answer' ? Math.min(1, k * 2) : 1);
+        const shape = spec.shape;
+        const label = spec.label;
+        if (shape === 'box' || shape === 'highlight') {
+            const build = () => this._roundRect(cr, spec.x, spec.y, spec.w, spec.h, Math.min(8, Math.min(spec.w, spec.h) / 3));
+            this._stroke(cr, spec, alpha * k, build);
+            if (k >= 1) {
+                const [r, g, b] = inkColor(spec.color);
+                cr.newPath();
+                build();
+                cr.setSourceRGBA(r, g, b, 0.08 * alpha);
+                cr.fill();
+            }
+            if (label && k > 0.6)
+                this._pill(cr, label, spec.x, spec.y + spec.h + 16, spec.color, alpha);
+        } else if (shape === 'circle' || shape === 'ellipse') {
+            const cx = shape === 'circle' ? spec.x : spec.x + spec.w / 2;
+            const cy = shape === 'circle' ? spec.y : spec.y + spec.h / 2;
+            const rx = shape === 'circle' ? spec.r : spec.w / 2, ry = shape === 'circle' ? spec.r : spec.h / 2;
+            // From the top, the way a hand draws it; the pen sweeps in over drawOn.
+            this._stroke(cr, spec, alpha, () => {
+                cr.save();
+                cr.translate(cx, cy);
+                cr.scale(Math.max(1, rx), Math.max(1, ry));
+                cr.arc(0, 0, 1, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * k);
+                cr.restore();
+            });
+            if (label && k > 0.6)
+                this._pill(cr, label, cx + rx * 0.7 + 6, cy + ry * 0.7 + 12, spec.color, alpha);
+        } else if (shape === 'line' || shape === 'arrow') {
+            const {x1, y1} = spec;
+            const x2 = x1 + (spec.x2 - x1) * k, y2 = y1 + (spec.y2 - y1) * k;
+            const d = Math.max(1, Math.hypot(spec.x2 - x1, spec.y2 - y1));
+            let n = {x: -(spec.y2 - y1) / d, y: (spec.x2 - x1) / d};
+            if (n.y > 0)
+                n = {x: -n.x, y: -n.y};
+            const bend = shape === 'arrow' && !spec.straight ? Math.min(d * 0.18, 60) * k : 0;
+            const c = {x: (x1 + x2) / 2 + n.x * bend, y: (y1 + y2) / 2 + n.y * bend};
+            this._stroke(cr, spec, alpha, () => {
+                cr.moveTo(x1, y1);
+                cr.curveTo(x1 + 2 / 3 * (c.x - x1), y1 + 2 / 3 * (c.y - y1), x2 + 2 / 3 * (c.x - x2), y2 + 2 / 3 * (c.y - y2), x2, y2);
+            });
+            if (shape === 'arrow' && k > 0.8) {
+                const [r, g, b] = inkColor(spec.color);
+                const angle = Math.atan2(y2 - c.y, x2 - c.x), size = 11 + inkWidth(spec) * 1.6;
+                cr.newPath();
+                cr.moveTo(x2, y2);
+                cr.lineTo(x2 - size * Math.cos(angle - 0.45), y2 - size * Math.sin(angle - 0.45));
+                cr.lineTo(x2 - size * Math.cos(angle + 0.45), y2 - size * Math.sin(angle + 0.45));
+                cr.closePath();
+                cr.setSourceRGBA(0, 0, 0, 0.28 * alpha);
+                cr.setLineWidth(2.5);
+                cr.strokePreserve();
+                cr.setSourceRGBA(r, g, b, alpha * Math.min(1, (k - 0.8) / 0.2));
+                cr.fill();
+            }
+            if (label && k > 0.6)
+                this._pill(cr, label, x1 + 6, y1 - 16, spec.color, alpha);
+        } else if (shape === 'stroke' || shape === 'pen' || shape === 'marker') {
+            let points = spec.points || [];
+            if (shape !== 'stroke') {
+                points = [[spec.x, spec.y]];
+                for (const [dx, dy] of spec.moves || [])
+                    points.push([points.at(-1)[0] + dx, points.at(-1)[1] + dy]);
+            }
+            const shown = points.slice(0, Math.max(2, Math.ceil(points.length * k)));
+            if (shown.length >= 2) {
+                this._stroke(cr, spec, alpha, () => {
+                    cr.moveTo(...shown[0]);
+                    for (let i = 1; i < shown.length - 1; i++) {
+                        const mid = [(shown[i][0] + shown[i + 1][0]) / 2, (shown[i][1] + shown[i + 1][1]) / 2];
+                        cr.curveTo(shown[i][0], shown[i][1], shown[i][0], shown[i][1], ...mid);
+                    }
+                    cr.lineTo(...shown.at(-1));
+                });
+            }
+        } else if (shape === 'step') {
+            const [r, g, b] = inkColor(spec.color);
+            const radius = 13 * (0.6 + 0.4 * k);
+            cr.newPath();
+            cr.arc(spec.x, spec.y, radius, 0, 2 * Math.PI);
+            cr.setSourceRGBA(r, g, b, alpha);
+            cr.fillPreserve();
+            cr.setSourceRGBA(1, 1, 1, alpha);
+            cr.setLineWidth(2);
+            cr.stroke();
+            const [layout, tw, th] = this._layout(cr, String(spec.n ?? ''), 13, 'Bold', 0);
+            cr.moveTo(spec.x - tw / 2, spec.y - th / 2);
+            PangoCairo.show_layout(cr, layout);
+            if (label && k > 0.6)
+                this._pill(cr, label, spec.x + 20, spec.y, spec.color, alpha);
+        } else if (shape === 'label') {
+            this._pill(cr, spec.text || label || '', spec.x, spec.y, spec.color, alpha);
+        } else if (shape === 'text') {
+            const [r, g, b] = inkColor(spec.color);
+            const [layout] = this._layout(cr, spec.text || '', 15, 'Semi-Bold', 420);
+            cr.newPath();
+            cr.moveTo(spec.x, spec.y);
+            PangoCairo.layout_path(cr, layout);
+            cr.setSourceRGBA(0, 0, 0, 0.45 * alpha);
+            cr.setLineWidth(3);
+            cr.stroke();
+            cr.moveTo(spec.x, spec.y);
+            cr.setSourceRGBA(r, g, b, alpha);
+            PangoCairo.show_layout(cr, layout);
+        } else if (shape === 'card') {
+            this._card(cr, spec.text || '', spec.x, spec.y, 300, alpha);
+        } else if (shape === 'answer') {
+            const monitor = Main.layoutManager.primaryMonitor;
+            const x = spec.x ?? (monitor ? monitor.x + monitor.width - 400 : 40);
+            const y = spec.y ?? (monitor ? monitor.y + 90 : 90);
+            this._card(cr, spec.text || '', x, y, 380, alpha, true);
+        }
+    }
 });
 
 // Freefall's confirmation pill: the question at the step it is about, under the Drop, with a
@@ -664,6 +1008,11 @@ class OpenSkyOverlay extends St.BoxLayout {
     // ---- events ----------------------------------------------------------------------
     apply(event) {
         const s = this._state;
+        if (event.type === 'companion.draw') {
+            if (event.ink && this._extension.ink)
+                this._extension.ink.add(event.ink);
+            return;
+        }
         if (event.type === 'companion.target') {
             if (event.target && this._extension.companion)
                 this._extension.companion.flyTo(event.target.x, event.target.y);
@@ -706,6 +1055,7 @@ class OpenSkyOverlay extends St.BoxLayout {
 
     disconnected() {
         this._extension.confirmPill?.dismiss();
+        this._extension.ink?.clearAll();
         Object.assign(this._state, {state: 'DISCONNECTED', message: 'OpenSky is not running. Click to open.',
             approval: null, controls: {}, mic: 'off', controlling: false, partial: ''});
         if (this._autoExpanded)
@@ -820,8 +1170,11 @@ export default class OpenSkyActivity extends Extension {
         this._overlay = new Overlay(this);
         Main.layoutManager.addTopChrome(this._overlay, {trackFullscreen: true});
         // Not chrome: it adds no input region, so it can never take a click.
+        this.ink = new InkLayer(null);
+        Main.layoutManager.uiGroup.add_child(this.ink);
         this.companion = new Companion();
         Main.layoutManager.uiGroup.add_child(this.companion);
+        this.ink._companion = this.companion;
         // The pill takes clicks, so it is chrome; hidden chrome adds no input region.
         this.confirmPill = new ConfirmPill(this);
         Main.layoutManager.addTopChrome(this.confirmPill);
@@ -896,6 +1249,8 @@ export default class OpenSkyActivity extends Extension {
         for (const [object, id] of this._signals || [])
             object.disconnect(id);
         this._signals = [];
+        this.ink?.destroy();
+        this.ink = null;
         this.companion?.destroy();
         this.companion = null;
         if (this.confirmPill) {

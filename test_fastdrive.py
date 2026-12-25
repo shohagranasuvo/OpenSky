@@ -245,6 +245,39 @@ class Focus(unittest.TestCase):
         self.assertEqual(job.last_cmd, "2")
 
 
+@unittest.skipUnless((ENGINE / "AppRun").is_file(), "Freefall engine not installed")
+class Drawings(unittest.TestCase):
+    def draw(self, line, frame=(1280, 800), screen=(2560, 1600)):
+        return fastdrive.drawing(line, frame, screen, ENGINE)
+
+    def test_freefall_grammar_in_screen_pixels(self):
+        self.assertEqual(self.draw('box 10 20 30 40 "Search" color=blue @s keep'),
+                         {"shape": "box", "x": 20.0, "y": 40.0, "w": 60.0, "h": 80.0, "label": "Search",
+                          "color": "blue", "id": "s", "keep": True})
+        self.assertEqual(self.draw("circle 100 100 10")["r"], 20.0)
+        self.assertEqual(self.draw("arrow 1 2 3 4")["x2"], 6.0)
+        self.assertEqual(self.draw("pen 10 10 5 0")["moves"], [[10.0, 0.0]])
+        self.assertEqual(self.draw('point 400 300 "Apply"'), {"shape": "point", "x": 800.0, "y": 600.0, "label": "Apply"})
+        self.assertEqual(self.draw("clear"), {"shape": "clear"})
+
+    def test_actions_and_prose_are_not_drawings(self):
+        for line in ("click 1 1", 'type "x"', "press ctrl+s", "I will now draw", ""):
+            self.assertIsNone(self.draw(line), line)
+
+    def test_a_drawing_is_reported_not_executed(self):
+        from portal import Paused
+        job = FastJob("x", Mock())
+        job.ws = Mock()
+        desktop = FakeDesktop()
+        desktop.logical, desktop.native = (1280, 800), (1280, 800)
+        with patch.object(job.brain, "engine", ENGINE):
+            job.run_commands({"cmds": [{"cmd_id": "1", "line": 'circle 5 5 3 "here"', "mode": "guide"}]},
+                             Executor(desktop, (1280, 800)), 0, Paused)
+        job.emit.assert_any_call("draw", {"shape": "circle", "x": 5.0, "y": 5.0, "r": 3.0, "label": "here"})
+        self.assertEqual(desktop.calls, [])
+        self.assertTrue(json.loads(job.ws.send.call_args[0][0])["data"]["results"][0]["ok"])
+
+
 class Wiring(unittest.TestCase):
     def test_voice_tasks_can_use_fast_drive_and_forward_its_questions(self):
         from voice_control import VoiceJob

@@ -32,7 +32,7 @@ class VoiceJob(Job):
         if kind in ("confirm", "confirm_expired"):  # Fast Drive's questions; never swallow them
             self.emit(kind, value)
             return
-        if kind == "target":  # where the next action lands, for the overlay's companion
+        if kind in ("target", "draw"):  # the overlay's companion and Guide drawings
             if not self.pending:
                 self.emit(kind, value)
             return
