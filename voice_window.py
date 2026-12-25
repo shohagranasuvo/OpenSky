@@ -22,6 +22,7 @@ from model_info import AUDIO_MODEL, DRIVE_MODEL, model_name, save_model, selecte
 import speech_models
 from online_voice import OnlineVoice, TRANSCRIBE, TRANSLATE
 from background import Job, ShortcutJob
+import elements
 import fastdrive
 import settings_window
 import speech_out
@@ -2159,6 +2160,8 @@ class Panel:
             return self.overlay_mic(toggle=action == "mic")
         if action == "talk":
             return self.overlay_talk(argument)
+        if action == "window":
+            return elements.report_windows(argument), ""
         if action == "mode":
             return self.overlay_mode(argument)
         return False, "Unknown command."

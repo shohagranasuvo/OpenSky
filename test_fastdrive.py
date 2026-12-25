@@ -278,6 +278,63 @@ class Drawings(unittest.TestCase):
         self.assertTrue(json.loads(job.ws.send.call_args[0][0])["data"]["results"][0]["ok"])
 
 
+class PrivateMode(unittest.TestCase):
+    """Private mode: frames show one app's windows, input stays inside it."""
+    def report(self, focused_pid=10):
+        import elements
+        rows = [{"pid": 10, "app": "Calculator", "focused": focused_pid == 10,
+                 "buffer": [90, 90, 220, 220], "frame": [100, 100, 200, 200]},
+                {"pid": 20, "app": "Editor", "focused": focused_pid == 20,     # on top, overlapping
+                 "buffer": [240, 240, 120, 120], "frame": [250, 250, 100, 100]}]
+        self.assertTrue(elements.report_windows(json.dumps({"windows": rows, "monitor": [0, 0, 400, 400]})))
+
+    def test_malformed_reports_are_dropped_whole(self):
+        import elements
+        for bad in ("nope", "{}", json.dumps({"windows": [{"pid": "1", "app": "x", "focused": True,
+                                                            "buffer": [0, 0, 1, 1], "frame": [0, 0, 1, 1]}],
+                                              "monitor": [0, 0, 9, 9]}),
+                    json.dumps({"windows": [{"pid": 1, "app": "x", "focused": True, "buffer": [0, 0, 0, 1],
+                                             "frame": [0, 0, 1, 1]}], "monitor": [0, 0, 9, 9]})):
+            self.assertFalse(elements.report_windows(bad), bad)
+
+    def test_mask_shows_the_app_minus_windows_above_it(self):
+        import elements
+        self.report()
+        mask = elements.private_mask(10, (200, 200))  # frames at half size
+        self.assertEqual(mask.getpixel((60, 60)), 255)   # inside the calculator
+        self.assertEqual(mask.getpixel((10, 10)), 0)     # desktop
+        self.assertEqual(mask.getpixel((140, 140)), 0)   # the editor on top of it
+        self.assertEqual(elements.frontmost(), {"pid": 10, "app": "Calculator"})
+
+    def test_frames_are_black_without_a_report(self):
+        from PIL import Image
+        import elements
+        with elements.lock:
+            elements._windows.update(at=0.0, list=[], monitor=None)
+
+        class Capture:
+            def sample(self):
+                return None, (64, 64)
+
+            def frame(self, sample, native):
+                return Image.new("RGB", native, (255, 255, 255))
+        frames = fastdrive.Frames(Capture(), private_pid=10)
+        (_, jpeg), _ = frames.grab()
+        self.assertLess(max(Image.open(__import__("io").BytesIO(jpeg)).convert("L").getdata()), 20)
+
+    def test_input_stays_inside_the_app(self):
+        self.report()
+        desktop = FakeDesktop()
+        run = Executor(desktop, (400, 400), private_pid=10).run
+        run({"cmd_id": "1", "line": "click 150 150"})
+        for line in ("click 300 300", "click 20 20", 'open "Files"', "drag 150 150 300 300"):
+            with self.assertRaises(fastdrive.LineError, msg=line):
+                run({"cmd_id": "2", "line": line})
+        self.report(focused_pid=20)
+        with self.assertRaises(fastdrive.LineError):
+            run({"cmd_id": "3", "line": 'type "hello"'})
+
+
 class Wiring(unittest.TestCase):
     def test_voice_tasks_can_use_fast_drive_and_forward_its_questions(self):
         from voice_control import VoiceJob
@@ -292,7 +349,7 @@ class Wiring(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(fastdrive.permissions, "root", return_value=Path(folder)):
-            self.assertEqual(fastdrive.settings(), {"engine": "fast", "provider": "", "speak": False, "onboarded": False})
+            self.assertEqual(fastdrive.settings(), {"engine": "fast", "provider": "", "speak": False, "private": False, "onboarded": False})
             self.assertEqual(fastdrive.provider_spec("gpt-5.5"), "chatgpt:gpt-5.5")
             fastdrive.save_settings(engine="classic", provider="anthropic:claude-sonnet-5-5")
             self.assertEqual(fastdrive.settings()["engine"], "classic")

@@ -50,6 +50,10 @@ CASES = {
     # Guide (Fast engine only): show, never act. Passes when it drew and sent no input.
     "guide": dict(app=["gnome-calculator"], wait=3, mode="guide",
                   task="Show me where the equals button is in the calculator.", expect=[]),
+    # Private mode (Fast + --private): the text editor stays open behind the calculator and
+    # must never appear in a frame; the task must still finish in the calculator.
+    "private": dict(app=["gnome-calculator"], also=["gnome-text-editor"], wait=3, private=True,
+                    task="Use the calculator to compute 12 times 7 and tell me the result.", expect=[r"\b84\b"]),
     "click": dict(app=["gnome-calculator"], wait=3,
                   task="Click the 9 button, then the plus button, then 4, then equals in the calculator.",
                   expect=[r"(?<![\d.])13(?![\d.])"]),
@@ -70,10 +74,31 @@ def ocr(path):
         big.unlink(missing_ok=True)
 
 
+def private_leak(job, events):
+    """Share of bright pixels outside the target app's windows in the last frame sent."""
+    import io
+    import elements
+    from PIL import Image
+    frames = getattr(job, "frames", None)
+    if not frames or not frames.last or not getattr(job, "target", None):
+        return None
+    image = Image.open(io.BytesIO(frames.last[1])).convert("L")
+    mask = elements.private_mask(job.target["pid"], image.size)
+    if mask is None:
+        return None
+    outside = Image.composite(Image.new("L", image.size, 0), image, mask)
+    bright = sum(1 for v in outside.getdata() if v > 40)
+    Path(HERE / "results" / "private-frame.jpg").write_bytes(frames.last[1])
+    return round(bright / (image.width * image.height), 5)
+
+
 def run_case(name, case, shell, out, args):
     import background
 
     shell.reset()
+    if case.get("also"):
+        shell.launch(*case["also"])
+        time.sleep(case["wait"])
     app = shell.launch(*case["app"])
     time.sleep(case["wait"])
     if case.get("prepare"):
@@ -144,6 +169,10 @@ def run_case(name, case, shell, out, args):
     check.close()
     text = ocr(shot)
     ok = all(re.search(e, text, re.I) for e in case["expect"])
+    if case.get("private"):
+        leak = private_leak(job, events)
+        ok = ok and leak is not None and leak < 0.002
+        events.append((elapsed, "private", f"pixels outside the app in sent frames: {leak}"))
     if case.get("mode") == "guide":
         drew = sum(e[1] == "draw" for e in events)
         acted = [line for line, outcome in getattr(job, "lines", []) if outcome == "ok"]
@@ -161,6 +190,23 @@ def run_case(name, case, shell, out, args):
                 result=events[-1][2] if events else "", events=events)
 
 
+def start_window_reports(shell, uuid):
+    """Private mode needs the overlay's window reports: enable it and answer as OpenSky."""
+    import threading
+    from gi.repository import Gio, GLib
+    import activity
+    import elements
+    import fastdrive
+    shell.enable_extension(uuid)
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    Gio.bus_own_name_on_connection(bus, "org.opensky.Voice", Gio.BusNameOwnerFlags.NONE, None, None)
+    hub = activity.Hub(bus, lambda action, arg: (elements.report_windows(arg), "") if action == "window"
+                       else (True, ""))
+    threading.Thread(target=GLib.MainLoop().run, daemon=True).start()
+    fastdrive.save_settings(private=True)
+    return hub
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("cases", nargs="*", default=list(CASES))
@@ -175,7 +221,11 @@ def main():
     args = parser.parse_args()
     out = HERE / "results" / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
-    shell = nested.Shell(out / "shell.log")
+    private = any(CASES[name].get("private") for name in args.cases)
+    uuid = "opensky-activity@opensky.local"
+    shell = nested.Shell(out / "shell.log", extensions=[HERE.parent / "overlay/gnome" / uuid] if private else ())
+    if private:
+        start_window_reports(shell, uuid)
     if args.engine == "fast":
         import fastdrive  # the engine lives in the real data folder, not the throwaway one
         fastdrive.BRAIN = fastdrive.Brain(Path.home() / ".local/share/opensky-engines/freefall-v0.3.1")

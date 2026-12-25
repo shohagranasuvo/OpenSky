@@ -37,7 +37,7 @@ XML = f"""
 STATES = ("IDLE", "LISTENING", "PROCESSING", "EXECUTING", "SPEAKING", "WAITING_FOR_INPUT",
           "WAITING_FOR_APPROVAL", "PAUSED", "COMPLETED", "ERROR", "DISCONNECTED")
 COMMANDS = ("approve", "reject", "cancel", "stop", "pause", "resume", "mic", "voice",
-            "instruct", "show", "talk", "mode")
+            "instruct", "show", "talk", "mode", "window")
 
 # Fixed, user-facing wording for OpenSky's own status labels.
 STATUS = {
@@ -222,7 +222,7 @@ class Hub:
                 invocation.return_value(GLib.Variant("(bs)", (False, "Unknown command.")))
                 return
             try:
-                accepted, message = self.command(action, argument[:2000])
+                accepted, message = self.command(action, argument[:16000 if action == "window" else 2000])
             except Exception as exc:  # A UI command must never crash OpenSky.
                 accepted, message = False, redact(exc, 160)
             invocation.return_value(GLib.Variant("(bs)", (bool(accepted), message or "")))

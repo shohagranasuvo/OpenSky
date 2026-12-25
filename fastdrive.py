@@ -57,6 +57,7 @@ def settings():
     provider = data.get("provider") if isinstance(data.get("provider"), str) and SPEC.fullmatch(data["provider"]) else ""
     return {"engine": engine, "provider": provider,
             "speak": data.get("speak") is True,          # spoken replies, off by default
+            "private": data.get("private") is True,      # Private mode: one app only
             "onboarded": data.get("onboarded") is True}
 
 
@@ -64,10 +65,10 @@ def save_settings(**changes):
     data = settings()
     if "engine" in changes and changes["engine"] not in ("fast", "classic"):
         raise ValueError("Unknown Drive engine.")
-    for flag in ("speak", "onboarded"):
+    for flag in ("speak", "onboarded", "private"):
         if flag in changes and not isinstance(changes[flag], bool):
             raise ValueError(f"{flag} must be true or false.")
-    unknown = set(changes) - {"engine", "provider", "speak", "onboarded"}
+    unknown = set(changes) - {"engine", "provider", "speak", "onboarded", "private"}
     if unknown:
         raise ValueError("Unknown setting: " + ", ".join(sorted(unknown)))
     if changes.get("provider") and not SPEC.fullmatch(changes["provider"]):
@@ -397,9 +398,10 @@ def open_target(name):
 
 class Executor:
     """Runs one brain command line through the approved portal session."""
-    def __init__(self, desktop, size):
+    def __init__(self, desktop, size, private_pid=0):
         self.desktop = desktop
         self.size = size              # (width, height) of the frames the brain sees
+        self.private_pid = private_pid
         self.held_keys = []
         self.held_names = []
         self.mouse_down = None
@@ -419,6 +421,8 @@ class Executor:
             return
         d = self.desktop
         d.view = self.size
+        if self.private_pid:
+            self.stay_in_app(verb, args)
         try:
             if verb in ("click", "double", "move"):
                 x, y = float(args[0]), float(args[1])
@@ -480,6 +484,28 @@ class Executor:
         except (IndexError, ValueError) as exc:
             raise LineError(f"Could not read “{line[:60]}”.") from exc
 
+    def stay_in_app(self, verb, args):
+        """Private mode: the pointer only lands on the app's visible pixels, keys only go to
+        it while it is in front, and nothing else is opened. Refuses otherwise."""
+        import elements
+        if verb == "open":
+            raise LineError("off_target_app: Private mode works in one app only.")
+        if verb in ("click", "double", "move", "drag", "scroll"):
+            mask = elements.private_mask(self.private_pid, self.size)
+            points = [(args[0], args[1])] + ([(args[2], args[3])] if verb == "drag" else [])
+            for x, y in points:
+                try:
+                    px, py = int(float(x)), int(float(y))
+                except ValueError:
+                    raise LineError("Could not read the point.") from None
+                inside = 0 <= px < self.size[0] and 0 <= py < self.size[1]
+                if mask is None or not inside or mask.getpixel((px, py)) == 0:
+                    raise LineError("off_target_app: that point is outside the shared app.")
+        elif verb in ("type", "press", "hold"):
+            front = elements.frontmost(exclude_pid=os.getpid())
+            if not front or front["pid"] != self.private_pid:
+                raise LineError("off_target_app: the shared app is not in front.")
+
     def release_all(self):
         released = []
         if self.mouse_down:
@@ -500,9 +526,10 @@ class Executor:
 
 class Frames:
     """Changed frames from the PipeWire stream, downscaled to FRAME_WIDTH, as JPEG."""
-    def __init__(self, capture, width=FRAME_WIDTH):
+    def __init__(self, capture, width=FRAME_WIDTH, private_pid=0):
         self.capture = capture
         self.width = width
+        self.private_pid = private_pid    # Private mode: only this process's windows are shown
         self.size = None
         self.last = None              # (digest, jpeg, sent_at)
 
@@ -514,6 +541,12 @@ class Frames:
         if image.width > self.width:
             image = image.resize((self.width, round(image.height * self.width / image.width)),
                                  Image.Resampling.BILINEAR)
+        if self.private_pid:
+            import elements
+            mask = elements.private_mask(self.private_pid, image.size)
+            black = Image.new(image.mode, image.size, 0)
+            # No window report means nothing is known to be safe to show: send black.
+            image = Image.composite(image, black, mask) if mask is not None else black
         digest = hashlib.blake2b(image.tobytes()[::97], digest_size=12).digest()
         self.size = image.size
         if self.last and self.last[0] == digest:
@@ -704,16 +737,26 @@ class FastJob(Job):
         self.wait_for_panel()
         if self.cancel.wait(.25):  # let the minimize animation finish before the first frame
             return
-        frames = Frames(session.capture)
+        self.target = None
+        if settings()["private"]:
+            import elements
+            self.target = elements.frontmost(exclude_pid=os.getpid())
+            if not self.target or not self.target["app"]:
+                raise RuntimeError("Private mode needs the activity overlay and an app in front. "
+                                   "Click the app you want OpenSky to use, then ask again.")
+            self.emit("progress", f"Private mode: only {self.target['app']}")
+        frames = Frames(session.capture, private_pid=self.target["pid"] if self.target else 0)
+        self.frames = frames
         first, captured = frames.grab()
-        executor = Executor(session, frames.size)
+        executor = Executor(session, frames.size, private_pid=self.target["pid"] if self.target else 0)
         logical = session.logical or session.native
         nonce = secrets.token_hex(24)
         with connect(url, max_size=32 * 1024 * 1024, open_timeout=8) as ws:
             self.ws = ws
             self.send("session.create", client="OpenSky/linux", platform="linux", mode=self.mode,
                       modes=["dry-run", "drive", "guide"], drive_consent=True, confirmations=True,
-                      capture="screen", input_backend="gnome-remote-desktop",
+                      capture="app" if self.target else "screen", input_backend="gnome-remote-desktop",
+                      **({"target_app": self.target["app"]} if self.target else {}),
                       displays=[{"id": 1, "width_pt": logical[0], "height_pt": logical[1],
                                  "scale": session.native[0] / logical[0], "origin": [0, 0]}],
                       capabilities=["draw"], owner_nonce=nonce, owner_proof=owner_proof(token, OWNER_APP, nonce))
@@ -751,6 +794,10 @@ class FastJob(Job):
         """client.state: held keys, consent, and the focused element so the brain's safety
         gate knows what Space or Return would press. Never a field's value."""
         state = {"held": executor.held(), "drive_consent": True}
+        if getattr(self, "target", None):
+            import elements
+            front = elements.frontmost(exclude_pid=os.getpid())
+            state["frontmost_app"] = front["app"] if front else ""
         if focus:
             state["ax_focus"] = dict(focus, **({"after_cmd": self.last_cmd} if self.last_cmd else {}))
         self.send("client.state", **state)

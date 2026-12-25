@@ -5,6 +5,7 @@ visible controls: role, name and state. Pressing re-reads the element and refuse
 a stale target whose role or name changed. Password fields are never listed.
 Each press still passes OpenSky's takeover and review checks in server.py.
 """
+import json
 import re
 import threading
 import time
@@ -247,3 +248,82 @@ def name_of(number):
     with lock:
         entry = table.get(number)
     return entry[2] if entry else ""
+
+
+# ---------------------------------------------------------------- Private mode
+
+# Visible app windows, bottom to top, as the GNOME Shell overlay reports them (Wayland tells
+# no client where windows are). Process id, app name and rectangles only, never titles.
+_windows = {"at": 0.0, "list": [], "monitor": None}
+
+
+def _rect(value):
+    if (isinstance(value, list) and len(value) == 4 and all(isinstance(v, int) and not isinstance(v, bool)
+                                                           and abs(v) < 100000 for v in value)
+            and value[2] > 0 and value[3] > 0):
+        return value
+    return None
+
+
+def report_windows(argument):
+    """Store one report from the overlay. Malformed reports are dropped whole."""
+    try:
+        data = json.loads(argument)
+        rows = []
+        for item in data["windows"][:30]:
+            pid, app = item["pid"], item["app"]
+            buffer, frame = _rect(item["buffer"]), _rect(item["frame"])
+            if not (isinstance(pid, int) and pid > 0 and isinstance(app, str) and len(app) <= 128
+                    and isinstance(item.get("focused"), bool) and buffer and frame):
+                return False
+            rows.append({"pid": pid, "app": clean(app), "focused": item["focused"],
+                         "buffer": buffer, "frame": frame})
+        monitor = _rect(data.get("monitor"))
+    except (ValueError, KeyError, TypeError):
+        return False
+    with lock:
+        _windows.update(at=time.monotonic(), list=rows, monitor=monitor)
+    return True
+
+
+def windows(max_age=3.0):
+    """(windows bottom to top, primary monitor rect), or ([], None) when no fresh report."""
+    with lock:
+        if not _windows["monitor"] or time.monotonic() - _windows["at"] > max_age:
+            return [], None
+        return list(_windows["list"]), _windows["monitor"]
+
+
+def frontmost(exclude_pid=0):
+    """The focused app window as {pid, app}, or None. OpenSky's own windows never count."""
+    rows, _ = windows()
+    for row in reversed(rows):
+        if row["focused"] and row["pid"] != exclude_pid:
+            return {"pid": row["pid"], "app": row["app"]}
+    return None
+
+
+def private_mask(pid, size):
+    """A mask (PIL "L", frame size) that shows only `pid`'s windows: their visible frames,
+    minus every other window stacked above them. None when that cannot be known, so the
+    caller sends a black frame instead of the screen."""
+    from PIL import Image, ImageDraw
+    rows, monitor = windows()
+    if not monitor:
+        return None
+    mx, my, mw, mh = monitor
+    sx, sy = size[0] / mw, size[1] / mh
+
+    def box(rect):
+        x, y, w, h = rect
+        return ((x - mx) * sx, (y - my) * sy, (x - mx + w) * sx - 1, (y - my + h) * sy - 1)
+    mask = Image.new("L", size, 0)
+    draw = ImageDraw.Draw(mask)
+    shown = False
+    for row in rows:  # bottom to top: a later window covers an earlier one
+        if row["pid"] == pid:
+            draw.rectangle(box(row["frame"]), fill=255)
+            shown = True
+        elif shown:
+            draw.rectangle(box(row["buffer"]), fill=0)
+    return mask if shown else Image.new("L", size, 0)

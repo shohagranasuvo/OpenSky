@@ -401,6 +401,18 @@ class Settings:
 
     # ---- Privacy -----------------------------------------------------------------------
     def privacy(self, page):
+        page.append(text("Private mode", "heading"))
+        row = Gtk.Box(spacing=12)
+        row.append(text("Work only in the app that is in front when a task starts", wrap=False))
+        private = Gtk.Switch(halign=Gtk.Align.END, hexpand=True, valign=Gtk.Align.CENTER)
+        private.set_active(fastdrive.settings()["private"])
+        private.connect("notify::active", lambda switch, _p: fastdrive.save_settings(private=switch.get_active()))
+        row.append(private)
+        page.append(row)
+        page.append(text("The planner sees only that app's windows: everything else, including windows "
+                         "on top of it, is blacked out before a frame leaves this computer. Clicks land "
+                         "only inside it, keys go to it only while it is in front, and no other app or "
+                         "folder is opened. Needs the activity overlay (it knows where windows are)."))
         page.append(text("What leaves this computer", "heading"))
         for line in (
                 "• Fast Drive and Guide: changed frames of the screen you shared, your request and the "

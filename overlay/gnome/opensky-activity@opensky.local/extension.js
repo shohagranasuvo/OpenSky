@@ -1247,6 +1247,9 @@ export default class OpenSkyActivity extends Extension {
         this._userShown = false;
         this._hideTimer = 0;
         this._cancellable = new Gio.Cancellable();
+        this._lastWindows = '';
+        this._windowsSent = 0;
+        this._windowTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => this._reportWindows());
         this._overlay = new Overlay(this);
         Main.layoutManager.addTopChrome(this._overlay, {trackFullscreen: true});
         // Not chrome: it adds no input region, so it can never take a click.
@@ -1311,6 +1314,9 @@ export default class OpenSkyActivity extends Extension {
     }
 
     disable() {
+        if (this._windowTimer)
+            GLib.source_remove(this._windowTimer);
+        this._windowTimer = 0;
         if (this._talkPoll)
             GLib.source_remove(this._talkPoll);
         this._talkPoll = 0;
@@ -1449,6 +1455,42 @@ export default class OpenSkyActivity extends Extension {
             return; // duplicate or stale
         this._sequence = event.sequence;
         this._overlay.apply(event);
+    }
+
+    // Private mode needs to know where windows are, which Wayland tells no client. The
+    // shell reports, while OpenSky runs: the visible app windows bottom to top with their
+    // process id, app name and rectangles. Never window titles or contents.
+    _windowsNow() {
+        const tracker = Shell.WindowTracker.get_default();
+        const focus = global.display.focus_window;
+        const workspace = global.workspace_manager.get_active_workspace();
+        const kinds = [Meta.WindowType.NORMAL, Meta.WindowType.DIALOG, Meta.WindowType.MODAL_DIALOG];
+        const rect = r => [r.x, r.y, r.width, r.height];
+        const windows = [];
+        for (const actor of global.get_window_actors()) {
+            const win = actor.meta_window;
+            if (!win || win.minimized || !win.showing_on_its_workspace() || !kinds.includes(win.get_window_type()))
+                continue;
+            if (!win.is_on_all_workspaces() && win.get_workspace() !== workspace)
+                continue;
+            windows.push({pid: win.get_pid(), app: tracker.get_window_app(win)?.get_name() ?? '',
+                focused: win === focus, buffer: rect(win.get_buffer_rect()), frame: rect(win.get_frame_rect())});
+        }
+        const monitor = Main.layoutManager.primaryMonitor;
+        return JSON.stringify({windows: windows.slice(-30),
+            monitor: monitor ? [monitor.x, monitor.y, monitor.width, monitor.height] : null});
+    }
+
+    _reportWindows() {
+        if (!this._connected)
+            return GLib.SOURCE_CONTINUE;
+        const now = this._windowsNow();
+        if (now !== this._lastWindows || GLib.get_monotonic_time() - this._windowsSent > 2e6) {
+            this._lastWindows = now;
+            this._windowsSent = GLib.get_monotonic_time();
+            this.command('window', now);
+        }
+        return GLib.SOURCE_CONTINUE;
     }
 
     command(action, argument, done = () => {}) {
