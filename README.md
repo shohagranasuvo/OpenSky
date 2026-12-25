@@ -4,6 +4,10 @@ Type or speak a task in a native GTK 4 window on Ubuntu. Use **Drive** for direc
 
 **[Install OpenSky](SETUP.md) · [Set up extra modes](SETUP.md#extra-modes) · [Troubleshooting](SETUP.md#troubleshooting) · [MCP integration](docs/mcp.md)**
 
+![OpenSky demo: a spoken request opens Brave, creates kitten images in Canva, then opens GitHub, while the live activity capsule at the top shows each step](docs/images/opensky-demo.gif)
+
+*Real run, shortened: waiting time is sped up (the badge shows the speed) and the GitHub page is blurred for privacy. The capsule at the top shows what OpenSky is doing: listening, thinking, opening the browser, typing the prompt and checking the result.*
+
 | Type immediately | Choose a private app |
 | --- | --- |
 | ![Home screen with text field and microphone](docs/images/home.png) | ![Background mode with model and app selectors](docs/images/background.png) |
@@ -109,6 +113,10 @@ Context is on by default for this window. During hands-free use, OpenSky can inc
 Open the history icon and turn off **Use recent context for follow-ups** to discard context for this window. **Clear recent tasks** also removes the visible list. Closing the app clears both. This does not erase anything already sent to a provider.
 
 ## Live activity overlay
+
+| Ready, above any window | Next to the OpenSky window |
+| --- | --- |
+| ![Live activity capsule at the top center showing Ready for your next instruction](docs/images/overlay-capsule.png) | ![Capsule above the desktop while the OpenSky window shows voice and planner models](docs/images/overlay-with-app.png) |
 
 A small capsule at the top center of the screen shows what OpenSky is doing, even while its window is minimized. It stays on top, never takes focus, and follows the monitor with your pointer (configurable). Its color shows the state: gray ready, cyan listening, purple thinking, blue working, amber approval needed, orange paused, green done, red problem.
 
