@@ -8,29 +8,57 @@ Type or speak a task in a native GTK 4 window on Ubuntu. Use **Drive** for direc
 | --- | --- |
 | ![Home screen with text field and microphone](docs/images/home.png) | ![Background mode with model and app selectors](docs/images/background.png) |
 
+## Listen when OpenSky opens
+
+In Drive, turn on **Listen on open** to start hands-free translation each time you launch the app. This setting applies to your Linux user. When you open OpenSky it selects an available unmuted input, preferring your default. Wait for **Listening** in the top bar. Speak in Bangla or English, then pause briefly to send. Detected speech, including other voices, goes to OpenAI. Recognized commands run automatically. To turn off automatic listening, say **stop listening** or press **Ctrl+Alt+X**, then uncheck **Listen on open**. Stopping the mic lasts until you restart voice or reopen the app. OpenSky does not launch at login.
+
+The top bar shows when speech is detected, when it is being translated, and what the desktop assistant is doing. During longer tasks you can see the current activity, step number and elapsed time. Open the menu to cancel a voice task while keeping the mic on. Say **actually, open calculator** to change course. Local recognition can interrupt a task before the translation arrives. Only complete translated commands can start work in this mode. A new request can use recent results and partial progress in this window. Say **clear memory** to forget them.
+
+## Models and speech activity
+
+Check the two lines under the OpenSky header or open the GNOME top-bar menu to see voice and planner activity separately. Say **Which AI model are you using?** for a local answer after transcription. The idle voice label uses the local Codex model cache. During speech processing it updates from the speech session. Drive uses your configured Codex model when the local cache lists it as image-capable. **Auto** means the exact model is unavailable locally. Local shortcuts use no planning model.
+
+**Listening · Local** means Silero VAD is checking the microphone on your PC. Vosk can catch interruption words locally. OpenSky waits for five strong speech frames within seven 32 ms frames and a brief pause before contacting the speech service. The sent count tracks accepted audio turns in the current hands-free session. Silence does not initiate transcription or model discovery. A previous connection can stay open for reuse, and an active desktop task can keep using its planner to finish work.
+
+While Drive is working, the same speech check runs independently. The main window shows the latest accepted utterance and its translation. A new instruction waits for the current task. Say **actually…** to replace it or **cancel** to interrupt. Microphone detection cannot identify the speaker. Nearby voices and recordings can trigger it.
+
+## Drive navigation and planning
+
+With desktop access, say or type **move the pointer to the center**, **move the mouse to the bottom right**, **next tab**, **previous tab**, **new tab**, **switch windows**, **show desktop**, **zoom in**, **zoom out** or **reset zoom**. These whole requests run locally after recognition. Pointer movement alone never clicks. Keep the intended app in front. If OpenSky has focus, input is blocked until control returns to your app.
+
+For a specific target or multi-step task, try **Click the Name field, type Ocean 42, and check the text without submitting**. Drive asks the planner for a short plan on its first screen check. The OpenSky task window shows the plan and recent actions. The top bar uses generic labels to protect private details. The planner checks screenshots after input. A missing final image or a failed last input is flagged for review.
+
+On scaled GNOME displays OpenSky combines absolute positioning with relative motion to reach the edges. Typing uses direct keys for ASCII and Ctrl+Shift+U composition for Bangla and other Unicode text. Composition depends on the application. Check the result before submitting. Manual mouse and keyboard activity still pauses automation.
+
 ## First task
 
 1. Open **OpenSky** from Ubuntu's app menu. Leave **Drive** selected.
-2. Type **Open Chess.com in Brave** and press Enter. Or choose **Connect desktop** to set up sharing before typing.
-3. In Ubuntu's dialog, select one monitor and allow keyboard and mouse control. Hide private information first.
-4. To speak, choose **Set up voice**, pick your microphone and **English commands**, then select **Desktop + microphone**. Try **open calculator**. Review custom requests and say **confirm**.
-5. Watch the activity panel and check the result. Use the history icon to review or edit one of the last 12 tasks. History is held in memory for this window only.
+2. Select **Set up voice → English commands**, choose your microphone, then click **Quick voice**.
+3. Wait for **Listening…** and say “Open YouTube in Brave.” OpenSky sends the YouTube home page to Brave. It does not pick a video. You can also type the command in Drive and press Enter.
+4. Say “Actually, open Facebook” within 15 seconds to use the same browser. Say **stop** to turn off listening. Quick voice uses local recognition and never requests screen access.
+5. For desktop shortcuts and custom requests, choose **Desktop + microphone** instead. If Ubuntu prompts, select a monitor and allow keyboard and mouse control. Review custom requests and say **confirm**.
 
 **Ctrl+Alt+X ends a running task.** With OpenSky focused, you can also press Escape twice within 0.7 seconds. In Drive, moving the mouse or using the keyboard during automation pauses the task.
 
 ## Online voice and translation
 
-Choose **Online voice** on the home screen. Select your microphone, then choose **Online · Speech to text** to keep the original language or **Online · Translate to English** for an English request. Click **Start online**, speak one short instruction, then pause for one second or click **Finish speaking**.
+With the OpenSky home window focused in Drive, press **F8** and then **Enter**. You can also choose **Online voice → Start hands-free**. Check your microphone before starting. English translation is selected by default for Bengali and other languages. Choose **Speech to text** to keep the original language.
 
-![Online voice with a microphone selector, speech mode and Start online button](docs/images/online.png)
+![Online voice setup with a microphone selector, One request and Start hands-free](docs/images/online.png)
 
-For example, say “আমার কম্পিউটারে ক্যালকুলেটর খুলে দাও” in translation mode. Check that the preview asks to open Calculator. In Drive, say **confirm** or **cancel** in English within 20 seconds. You can also edit the request and press Enter. Spoken confirmation keeps local voice controls available during the task and for 15 seconds afterward. The **Run task** button uses text only.
+Wait for **Listening…** once. Speak in short phrases with a brief pause between commands. Try “Open YouTube in Brave”, “Scroll down”, then “Open Facebook”. OpenSky keeps the selected browser in context. It listens during transcription and while a task runs. Commands execute in order without a separate **confirm**. Ubuntu may ask for desktop access. Stay on the intended page for scrolling.
 
-**Privacy**. Starting online voice sends one clip of up to 18 seconds to OpenAI using your Codex sign-in. Account usage limits apply. OpenSky closes the microphone before sending and gives the transcription request no desktop tools. Only a separately confirmed task can run. Cancelling after upload discards the result but cannot recall the audio. For local speech recognition, choose **English commands** or an offline dictation language instead.
+- Say **cancel** to interrupt the current task and clear waiting commands. Say **actually, open calculator** to replace a task.
+- Say **clear memory** to discard recent context. **Again** repeats the previous supported launch or page command.
+- Say **stop listening** or press **Ctrl+Alt+X** to stop voice control and end sharing. Voice recognition can take time. The shortcut works during transcription.
+
+**Privacy**. Hands-free has no idle or total listening timeout. Detected speech, including nearby voices and media, can go to OpenAI using your Codex sign-in and trigger tasks. Account limits apply. Audio is held in memory. Clips over 18 seconds are skipped. The queue holds up to five waiting clips and eight waiting instructions. Requests over 90 seconds old are skipped. Cancelling cannot recall an upload. Desktop permissions expire separately. Locking the screen, changing or losing the microphone, an explicit pause or a sensitive action requiring review stops hands-free mode. Taking over with the keyboard or mouse interrupts the current desktop action and drops waiting tasks. Say a new instruction when ready.
+
+Choose **One request** to send one clip. Custom tasks in this mode still ask for confirmation. **Quick voice** uses local recognition for app and site launches. Other modes use one editable transcript.
 
 ## Follow the blue icon
 
-On Ubuntu GNOME, look for the blue OpenSky icon on the right of the top bar. It shows short updates like **Listening…**, **Checking screen**, **Typing** and **Paused**. When a spoken Drive task starts, OpenSky minimizes if the indicator is connected. Click the icon and choose **Show OpenSky** for details or **Stop task and sharing** to end access. The panel never displays dictated text or screen contents.
+On Ubuntu GNOME, look for the blue OpenSky icon on the right of the top bar. It shows short updates like **Listening…**, **Checking screen**, **Typing** and **Paused**. When a spoken Drive task starts, OpenSky minimizes if the indicator is connected. Click the icon and choose **Show OpenSky** for details or **Stop task, mic and sharing** to end access. The panel never displays dictated text or screen contents.
 
 ![Voice and screen input, local decisions, Codex planning, safety checks, and desktop control](docs/images/drive.svg)
 
@@ -62,9 +90,9 @@ These screenshots use example tasks and simulated screen access. They show the i
 
 ## Follow up or start fresh
 
-Try **Open Chess.com in Brave**. When the result appears, choose **Follow up** and type **Open it in a second tab**. OpenSky can use the earlier request and result to understand “it”. Choose **New chat** to start with no earlier context.
+Try **Find the newest PDF in Downloads**. When the result appears, choose **Follow up** and type **Open it**. OpenSky can use the earlier request and result to understand “it”. Choose **New chat** to start with no earlier context.
 
-Context is on by default for this window. OpenSky sends up to six recent AI requests and results from the last 30 minutes to the selected model. A replacement can include partial progress from the interrupted task. OpenSky skips stopped and failed tasks, local shortcuts and the offline demo. Changing modes, providers, models or target apps resets context. The model must check the current screen before acting. Always review important actions.
+Context is on by default for this window. During hands-free use, OpenSky can include the 12 most recent successful requests and results, including app launches and scrolling, with the next Drive task. The three most recent entries can include the proposed plan and recent activity, kept separate from the outcome. Session context stays in memory through idle periods. Outside hands-free mode the limit is six items from the last 30 minutes. A replacement can include partial progress from the interrupted task. OpenSky skips stopped and failed tasks, offline shortcuts and the offline demo. Changing modes, providers, models or target apps resets context. The model must check the current screen before acting. Always review important actions.
 
 Open the history icon and turn off **Use recent context for follow-ups** to discard context for this window. **Clear recent tasks** also removes the visible list. Closing the app clears both. This does not erase anything already sent to a provider.
 
@@ -73,22 +101,23 @@ Open the history icon and turn off **Use recent context for follow-ups** to disc
 - **Pause** or move the mouse during a Drive task to take over. OpenSky ends that run. **Resume** checks the current screen and sends the previous request and recent progress so Codex can check what already happened.
 - **Stop** cancels the current run. It cannot undo actions already taken.
 - **Change by text** in Drive. Pause, type in **Type a different task…** and press Enter or choose **Change task**. The old task stays stopped and the microphone stays off. In Guide, Dry Run and Background, use **Stop** before submitting another request.
-- **Switch by voice** during a spoken Drive task. For example, say “Open Brave and play YouTube”. If a preview appears, say **confirm**. While it runs, say “FB” or “switch to Facebook”. The old worker stops. Review the proposed switch and say **confirm** within 20 seconds. The new request asks Codex to pause the relevant video and open Facebook. OpenSky reuses your existing grant if available. Cancel or silence leaves an interrupted task paused.
-- During an English Drive task, say **actually, open my Downloads folder** to redirect it. After it finishes, you have 15 seconds to say **now find the newest PDF**. Wait for the preview and say **confirm**. Each change needs fresh confirmation. Choose **Finish listening** to end it early. Text tasks leave the microphone off.
+- With **Quick voice** or **English commands**, ask for another site while listening. A new launch leaves existing tabs and playback alone. An explicitly named browser takes precedence.
+- During a local English Drive task, say **actually, open my Downloads folder** to redirect it. After it finishes, you have 15 seconds to say **now find the newest PDF**. Wait for the preview and say **confirm**. Each change needs fresh confirmation. Choose **Finish listening** to end it early. Text tasks leave the microphone off.
 
-## What can I say?
+## What can I say in local English mode?
 
 | Example | What happens |
 | --- | --- |
 | Open files, open calculator, open settings | Launches an installed application locally. |
-| Open Brave and play YouTube, open Chess.com in Brave | Starts Drive when recognized clearly. A preview asks for confirmation if the recognizer is less certain. |
-| Scroll down, switch window, new tab, next tab, zoom in | Acts on the current window or pointer location. |
+| Open Brave and play YouTube, open Chess.com in Brave | Opens a fixed address in Brave without clicks or a second spoken command. Quick voice ignores uncertain requests. |
+| Scroll down, scroll up | Sends Page Down or Page Up to the focused window through Ubuntu. Works with typed Drive requests, Online voice and Desktop + microphone. |
+| Switch window, new tab, next tab, zoom in | Acts on the current window in Desktop + microphone mode. |
 | Search YouTube | Waits for a query and asks you to confirm before opening the search. |
 | Open Downloads and find the newest PDF | Shows the recognized task for confirmation before sending it to Codex. |
 | Ask Codex | Lets you dictate and edit a request before sending it. |
 | Pause or stop | Pauses listening or ends the session. During local voice pause, screen sharing stays on until stopped. |
 
-“Sky” is optional. Speak one instruction at a time. Within eight seconds of scrolling, “again” repeats the scroll and “a little more” repeats half the distance. Direct commands are English only. For local dictation, pick a language, speak one task and check the transcript before pressing Enter. This works in Drive, Guide, Dry Run and Background. Nearby people or audio from your speakers may trigger a command.
+Quick voice supports app and site launches, pause and stop. Use **Desktop + microphone** for the other commands. “Sky” is optional. Speak one instruction at a time. In Desktop + microphone mode, within eight seconds of scrolling, “again” repeats the page key and “a little more” scrolls two wheel steps at the pointer. Direct commands are English only. For local dictation, pick a language, speak one task and check the transcript before pressing Enter. This works in Drive, Guide, Dry Run and Background. Nearby people or audio from your speakers may trigger a command.
 
 ## Permissions and privacy
 

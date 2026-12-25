@@ -47,7 +47,7 @@ def review_required(session, task, name, args, kwargs):
             return bool(modifiers or RISK.search(task))
     if name == "desktop_pointer" and session.view and session.observer:
         action = args[2] if len(args) > 2 else kwargs.get("action")
-        if action not in ("left", "double"):
+        if action not in ("left", "click", "double"):
             return False
         x = args[0] if args else kwargs["x"]
         y = args[1] if len(args) > 1 else kwargs["y"]
@@ -79,7 +79,15 @@ def bridge(directory, session, job):
                     job.review = "Paused before a sensitive action. Check the screen and finish it yourself."
                     job.pause.set()
                     raise PermissionError(job.review)
+                sending = name in ("desktop_key", "desktop_type", "desktop_pointer", "desktop_scroll")
+                if sending:
+                    job.input_failed = True
                 data = getattr(server, name)(*args, **kwargs)
+                if sending:
+                    job.input_failed = False
+                    job.unverified = True
+                if isinstance(data, list) and any(item.type == "image" for item in data):
+                    job.unverified = False
                 if isinstance(data, list):
                     data = [part.model_dump(mode="json", exclude_none=True) for part in data]
                 response = {"data": data}

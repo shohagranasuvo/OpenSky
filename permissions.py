@@ -67,3 +67,20 @@ def forget():
     if home.exists():
         private_dir(home)
         shutil.rmtree(home)
+
+
+def auto_listen():
+    try:
+        return (root() / "listen-on-open").read_text() == "translate"
+    except (OSError, UnicodeError):
+        return False
+
+
+def set_auto_listen(enabled):
+    path = private_dir(root()) / "listen-on-open"
+    if enabled:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            tmp.write(b"translate")
+        os.replace(tmp.name, path)
+    else:
+        path.unlink(missing_ok=True)

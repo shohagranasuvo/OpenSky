@@ -1,5 +1,6 @@
 """One user-approved GNOME RemoteDesktop + ScreenCast session."""
 import io
+import math
 import os
 import secrets
 import threading
@@ -109,6 +110,7 @@ class Session:
     saved = False
     parked = False
     active_job = None
+    last_pointer = None
 
     def __init__(self):
         self.bus = session_bus()
@@ -214,6 +216,7 @@ class Session:
     def park(self):
         """Stop per-task observation and input, leaving only the portal connection."""
         self.parked = True
+        self.last_pointer = None
         self.view = None
         if self.guard:
             self.guard.disarm()
@@ -227,8 +230,8 @@ class Session:
         if ocr:
             self.observer = Observer(self.capture, self.native, self.closed)
             self.observer.start()
-        # Let the button used to accept the GNOME prompt come up before arming.
-        if self.closed.wait(0.38):
+        # Only a new portal grant needs time for the permission click to end.
+        if not self.parked and self.closed.wait(0.38):
             raise PermissionError("Sharing was stopped.")
         self.arm()
 
@@ -239,6 +242,7 @@ class Session:
             if self.guard.thread.is_alive():
                 raise RuntimeError("Manual takeover in progress.")
         self.view = None
+        self.last_pointer = None
         self.paused.clear()
         self.parked = False
         self.guard = Takeover(self.closed, self.paused)
@@ -250,6 +254,9 @@ class Session:
         job = self.active_job
         if job and (job.cancel.is_set() or job.pause.is_set()):
             raise Paused("Task interrupted.")
+        if job and job.panel_focused.is_set():
+            job.pause.set()
+            raise Paused("OpenSky has focus. Switch back to the target app first.")
         if self.parked:
             raise Paused("Desktop access is idle.")
         if self.guard and not self.guard.thread.is_alive():
@@ -317,43 +324,95 @@ class Session:
             finish = self.point(end_x, end_y)
         elif end_x is not None or end_y is not None:
             raise ValueError("End coordinates are only for a drag.")
+        # On fractional GNOME desktops the portal checks absolute bounds in
+        # logical units, but Mutter interprets the accepted coordinates in
+        # stream pixels. Anchor inside both rectangles, then advance in logical
+        # units. Reuse the position only inside this one uninterrupted action.
+        position = None
+        max_x, max_y = (n - 1 for n in self.logical)
+        scale_x, scale_y = (a / b for a, b in zip(self.logical, self.native))
+
         def move(pos):
+            nonlocal position
+            x, y = pos
             try:
-                self.notify("PointerMotionAbsolute", "udd", self.node, *pos)
+                if x < self.logical[0] and y < self.logical[1]:
+                    self.notify("PointerMotionAbsolute", "udd", self.node, x, y)
+                else:
+                    if position is None:
+                        position = (min(x, max_x), min(y, max_y))
+                        self.notify("PointerMotionAbsolute", "udd", self.node, *position)
+                    dx = (x - position[0]) * scale_x
+                    dy = (y - position[1]) * scale_y
+                    self.notify("PointerMotion", "dd", dx, dy)
+                position = pos
             except GLib.Error as error:
                 if "Invalid position" not in str(error):
                     raise
                 # Never guess a nearby target or retry a click after a rejected move.
                 self.view = None
+                self.last_pointer = None
                 raise ValueError(
                     "GNOME rejected the pointer position. Sharing is still on. "
                     "Inspect a fresh screenshot before acting. If this persists, "
                     "stop sharing and check display scaling."
                 ) from error
-        move(start)
+        def glide(origin, target, dragging=False):
+            # A new session has no reliable cursor origin. Never invent a start point.
+            if origin is None:
+                move(target)
+                self.last_pointer = target
+                return
+            distance = math.dist(origin, target)
+            frames = (max(10, min(36, round(distance / 34))) if dragging
+                      else min(14, max(1, round(distance / 52))))
+            for i in range(1, frames + 1):
+                if i > 1 or dragging:
+                    self.delay(.011 if dragging else .008)
+                t = i / frames
+                t = t * t * (3 - 2 * t)
+                waypoint = tuple(a + (b - a) * t for a, b in zip(origin, target))
+                move(waypoint)
+                self.last_pointer = waypoint
+        glide(self.last_pointer, start)
         if action == "move":
             return
-        self.delay(0.055)
+        self.delay(.040)
         button = {"left": 272, "right": 273, "middle": 274, "double": 272, "drag": 272}[action]
         for _ in range(2 if action == "double" else 1):
             self.notify("PointerButton", "iu", button, 1)
             try:
                 if action == "drag":
-                    for i in range(1, 21):
-                        self.delay(0.018)
-                        move(tuple(a + (b - a) * i / 20 for a, b in zip(start, finish)))
+                    self.delay(.04)
+                    glide(start, finish, dragging=True)
                 self.delay(0.025)
             finally:
                 self.notify("PointerButton", "iu", button, 0)
             self.delay(0.035)
 
-    def chord(self, symbols):
+    def type_text(self, text):
+        # Mutter drops keysyms absent from the current XKB layout. Use Ubuntu
+        # Unicode composition for non-ASCII characters, without touching the clipboard.
+        for i, char in enumerate(text):
+            if i and i % 24 == 0:
+                self.check(for_input=True)
+            if char.isascii():
+                self.chord([ord(char)], hold=.005)
+                continue
+            self.chord(key_symbols("U", ["ctrl", "shift"]))
+            self.delay(.025)
+            for digit in format(ord(char), "x"):
+                self.chord([ord(digit)], hold=.007)
+            self.chord(key_symbols("space", []))
+            self.delay(.025)
+
+    def chord(self, symbols, *, hold=.012):
         down = []
         try:
             for key in symbols:
                 self.notify("KeyboardKeysym", "iu", key, 1)
                 down.append(key)
-            self.delay(0.012)
+            self.delay(hold)
         finally:
             for key in reversed(down):
                 with suppress(GLib.Error):
@@ -391,12 +450,16 @@ KEYS.update(enter="Return", esc="Escape", pageup="Page_Up", pagedown="Page_Down"
 
 
 def key_symbols(key, modifiers):
+    if any(m not in MODIFIERS for m in modifiers):
+        raise ValueError("Unsupported modifier.")
     if len(set(modifiers)) != len(modifiers):
         raise ValueError("Duplicate modifiers.")
     symbols = [Gdk.keyval_from_name(MODIFIERS[m]) for m in modifiers]
     if key.lower() in KEYS:
         symbols.append(Gdk.keyval_from_name(KEYS[key.lower()]))
     elif len(key) == 1 and key.isprintable():
+        if modifiers and key.isascii() and key.isalpha():
+            key = key.upper() if "shift" in modifiers else key.lower()
         symbols.append(Gdk.unicode_to_keyval(ord(key)))
     else:
         raise ValueError("Use one printable character or a named key. Pass modifiers separately.")

@@ -179,8 +179,10 @@ def picture(session):
 
 @tool(read)
 def desktop_observe(after_revision: int | None = None, wait_text: str = "",
-                    timeout_s: float = 0.5, include_image: bool = True) -> list[types.TextContent | types.ImageContent]:
+                    timeout_s: float = 0.5, include_image: bool = True,
+                    plan: list[str] | None = None) -> list[types.TextContent | types.ImageContent]:
     """Inspect the latest shared frame, changed rectangle and local English OCR lines.
+    Include a short list of concrete steps in plan on the first observation or when revising it.
     Wait up to 30 s for a revision newer than after_revision or for wait_text to appear.
     Set both to require a newer text scan containing the phrase. Inspect condition_met.
     Box coordinates are [left,top,right,bottom] in screenshot pixels. OCR may lag or be
@@ -189,12 +191,18 @@ def desktop_observe(after_revision: int | None = None, wait_text: str = "",
     if not (0 <= timeout_s <= 30) or len(wait_text)>160 or (after_revision is not None and after_revision < 0):
         raise ValueError("Use a nonnegative revision, timeout 0–30s and up to 160 characters.")
     with active(False) as session:
+        if plan and session.active_job:
+            session.active_job.set_plan(plan)
         observer = session.observer
     state = observer.observe(after_revision,wait_text,timeout_s)
     with active(False) as live:
         if live is not session:
             raise ValueError("Session changed. Request a fresh view.")
         response = picture(live) if include_image else []
+        if observer.revision != state["revision"]:
+            # The screen changed while encoding. Never combine old labels with a new image.
+            state.update(lines=[], new_text=[], ocr_status="updating", condition_met=False,
+                         change_box=None, revision=observer.revision)
         dimensions = live.view or tuple(round(n * min(1,1600/live.native[0],1200/live.native[1]))
                                         for n in live.native)
         state["dimensions"] = dimensions
@@ -215,21 +223,32 @@ def desktop_screenshot() -> list[types.TextContent | types.ImageContent]:
         return picture(session)
 
 
-def feedback(session, message, show_result):
+def feedback(session, message, show_result, before):
     if show_result:
-        session.closed.wait(0.16)
-        return picture(session)
+        # Allow the compositor to paint the action. A returned image is evidence
+        # for the planner, not proof that the target accepted the requested input.
+        if session.observer:
+            settled = session.observer.settle(before, session.input_ready)
+        else:
+            session.delay(.16)
+            settled = False
+        result = picture(session)
+        if not settled:
+            result[0].text += (" No settled change detected. Check the expected result visually. "
+                               "If unclear, observe again before further input. Do not replay the action.")
+        return result
     return [types.TextContent(text=message)]
 
 
 @tool()
-def desktop_pointer(x: int, y: int, action: Literal["move", "left", "right", "middle", "double", "drag"],
+def desktop_pointer(x: int, y: int, action: Literal["move", "left", "click", "right", "middle", "double", "drag"],
                     end_x: int | None = None, end_y: int | None = None,
                     show_result: bool = False) -> list[types.TextContent | types.ImageContent]:
     """Move or click at screenshot pixel (x,y). For a left-button drag include end_x and end_y."""
     with active() as session:
-        session.pointer(x, y, action, end_x, end_y)
-        return feedback(session, "Pointer input sent.", show_result)
+        before = session.observer.revision if session.observer else 0
+        session.pointer(x, y, "left" if action == "click" else action, end_x, end_y)
+        return feedback(session, "Pointer input sent.", show_result, before)
 
 
 @tool()
@@ -238,8 +257,9 @@ def desktop_scroll(steps: int, horizontal: bool = False, show_result: bool = Fal
     if not 1 <= abs(steps) <= 10:
         raise ValueError("Use 1 to 10 positive or negative steps.")
     with active() as session:
+        before = session.observer.revision if session.observer else 0
         session.notify("PointerAxisDiscrete", "ui", int(horizontal), steps)
-        return feedback(session, "Scroll input sent.", show_result)
+        return feedback(session, "Scroll input sent.", show_result, before)
 
 
 @tool()
@@ -250,21 +270,26 @@ def desktop_key(key: str, modifiers: list[Literal["ctrl", "alt", "shift", "super
     """
     symbols = key_symbols(key, modifiers or [])
     with active() as session:
+        before = session.observer.revision if session.observer else 0
         session.chord(symbols)
-        return feedback(session, "Key input sent.", show_result)
+        return feedback(session, "Key input sent.", show_result, before)
 
 
 @tool()
 def desktop_type(text: str, show_result: bool = False) -> list[types.TextContent | types.ImageContent]:
     """Type up to 300 printable characters in the focused field using the active keyboard layout.
     Verify focus first. Never type secrets. Use desktop_key separately for Enter or Tab.
+    Non-ASCII uses Ctrl+Shift+U composition in compatible Ubuntu text fields. Send
+    short chunks for Unicode and check the image. Stop on mismatch, never type blind.
     """
     if not 1 <= len(text) <= 300 or not text.isprintable():
         raise ValueError("Send 1 to 300 printable characters without control keys.")
+    if sum(not c.isascii() for c in text) > 80:
+        raise ValueError("Send at most 80 non-ASCII characters at a time and verify the result.")
     with active() as session:
-        for char in text:
-            session.chord([Gdk.unicode_to_keyval(ord(char))])
-        return feedback(session, "Text input sent. Verify using desktop_observe.", show_result)
+        before = session.observer.revision if session.observer else 0
+        session.type_text(text)
+        return feedback(session, "Text input sent. Verify using desktop_observe.", show_result, before)
 
 
 @tool()

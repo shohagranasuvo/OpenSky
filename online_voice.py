@@ -1,4 +1,4 @@
-"""Single-utterance online voice input through the signed-in Codex client."""
+"""Online speech transport and one-request mode."""
 import asyncio
 import base64
 from contextlib import closing
@@ -12,13 +12,42 @@ import threading
 import time
 import wave
 
-from voice import check_device, command, Decoder, listen, RATE, SpeechDetector
+from model_info import valid_id
+from voice import check_device, command, Decoder, direct_request, listen, RATE, SpeechDetector, scroll_command
+
 
 TRANSCRIBE = "online"
 TRANSLATE = "translate"
 LIMIT = 18 * RATE * 2
 SCHEMA = {"type": "object", "properties": {"text": {"type": "string"}},
           "required": ["text"], "additionalProperties": False}
+
+
+COMMAND_SCHEMA = {"type": "object", "properties": {
+    "transcript": {"type": "string"}, "text": {"type": "string"}},
+    "required": ["transcript", "text"], "additionalProperties": False}
+
+
+class SpeechGate:
+    """Require five strong frames in a 224 ms window before accepting speech."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.recent = 0
+        self.active = False
+        self.quiet = 0
+
+    def feed(self, frame, score):
+        # Some VAD scores decay slowly after an utterance. Reject silent frames
+        # independently of model state, including during a manual finish.
+        audible = score >= (.35 if self.active else .60) and max(
+            map(abs, memoryview(frame).cast("h")), default=0) >= 32
+        if not self.active:
+            self.recent = ((self.recent << 1) | int(audible)) & 127
+            self.active = self.recent.bit_count() >= 5
+        self.quiet = 0 if audible else self.quiet + 1
+        return self.active
 
 
 def audio_url(pcm):
@@ -43,7 +72,10 @@ def result_text(raw):
     raise RuntimeError("No clear transcript. Try a shorter phrase closer to the mic.")
 
 
-async def exchange(proc, pcm, mode, stop):
+async def exchange(proc, pcm, mode, stop, *, commands=False, session=None):
+    # Reuse only the transport and model selection. Each clip gets a new
+    # isolated ephemeral thread, with no access to previous audio or text.
+    offset = session.count * 4 if session else 0
     async def send(method, params, number=None):
         if stop.is_set():
             raise asyncio.CancelledError
@@ -63,20 +95,26 @@ async def exchange(proc, pcm, mode, stop):
         return msg
 
     async def request(number, method, params):
+        number += offset
         await send(method, params, number)
         while True:
             message = await read()
             if message.get("id") == number:
                 return message["result"]
 
-    await request(1, "initialize", {"clientInfo": {"name": "opensky", "title": "OpenSky", "version": "1"},
-                                    "capabilities": {"experimentalApi": True}})
-    await send("initialized", {})
-    models = (await request(2, "model/list", {"limit": 100}))["data"]
-    audio = [m for m in models if "audio" in m.get("inputModalities", [])]
-    if not audio:
-        raise RuntimeError("No audio model available. Check your Codex account or use offline voice.")
-    model = next((m for m in audio if m.get("isDefault")), audio[0])
+    if session and session.model:
+        model = session.model
+    else:
+        await request(1, "initialize", {"clientInfo": {"name": "opensky", "title": "OpenSky", "version": "1"},
+                                        "capabilities": {"experimentalApi": True}})
+        await send("initialized", {})
+        models = (await request(2, "model/list", {"limit": 100}))["data"]
+        audio = [m for m in models if "audio" in m.get("inputModalities", [])]
+        if not audio:
+            raise RuntimeError("No audio model available. Check your Codex account or use offline voice.")
+        model = next((m for m in audio if m.get("isDefault")), audio[0])
+        if session:
+            session.model = model
     # No workspace, tools, screen, transcript history or desktop permissions.
     thread = await request(3, "thread/start", {
         "model": model["model"], "ephemeral": True, "isolatedDynamicTools": True,
@@ -87,11 +125,31 @@ async def exchange(proc, pcm, mode, stop):
     })
     prompt = ("Translate the spoken words faithfully into English." if mode == TRANSLATE else
               "Transcribe the spoken words in their original language and script. Preserve mixed languages.")
+    if commands:
+        prompt += (" For the hands-free assistant, return speech only for a clear request, question, "
+                   "correction, short follow-up, or voice control such as stop listening. "
+                   "For casual conversation, background media or uncertain speech return empty text. "
+                   "Do not turn statements into instructions or complete partial requests.")
+        if mode == TRANSLATE:
+            prompt += (" Expect Bangla (Bengali), English or a mixture, including English computer "
+                       "terms spoken with a Bangla accent. Preserve corrections like 'actually' "
+                       "and 'instead'. Translate short page navigation commands naturally. "
+                       "Never guess an action or direction.")
+        prompt += (" Return the original spoken words, preserving Bangla and English, in transcript. "
+                   "Put only the requested command or question in text, translated if instructed. "
+                   "Keep quoted text to type in its requested language. Use empty strings for "
+                   "noise, media, casual conversation and unclear speech. Do not invent a task.")
+    if session:
+        session.selected = valid_id(thread.get("model")) or valid_id(model["model"])
+        if session.on_model:
+            session.on_model(session.selected)
     thread_id = thread["thread"]["id"]
     turn = await request(4, "turn/start", {
-        "threadId": thread_id, "effort": "low", "outputSchema": SCHEMA,
+        "threadId": thread_id, "effort": "low", "outputSchema": COMMAND_SCHEMA if commands else SCHEMA,
         "input": [{"type": "text", "text": prompt}, {"type": "audio", "url": audio_url(pcm)}],
     })
+    if session and session.on_upload:
+        session.on_upload()
     while True:
         msg = await read()
         params = msg.get("params", {})
@@ -102,47 +160,101 @@ async def exchange(proc, pcm, mode, stop):
             raise RuntimeError("Online speech could not finish. Check your connection and try again.")
         answers = [item["text"] for item in final["items"] if item["type"] == "agentMessage"
                    and item.get("phase") != "commentary"]
-        return result_text(answers[-1] if answers else "")
+        raw = answers[-1] if answers else ""
+        if commands:
+            answer = json.loads(raw)
+            if not isinstance(answer, dict):
+                raise RuntimeError("Could not read this phrase. Please repeat it.")
+            heard = answer.get("transcript")
+            if not isinstance(heard, str) or not heard.strip() or not answer.get("text"):
+                return ""
+            if session:
+                session.transcript = " ".join(heard.split())[:500]
+        return result_text(raw)
 
 
-async def transcribe(pcm, mode, stop):
-    binary = shutil.which("codex")
-    if not binary:
-        raise RuntimeError("Online voice needs the Codex CLI. Install it and sign in first.")
-    if stop.is_set():
-        return ""
-    with tempfile.TemporaryDirectory(prefix="opensky-voice-") as cwd:
-        proc = await asyncio.create_subprocess_exec(
+class SpeechConnection:
+    """One serial worker owns this connection. Bound the lifetime of idle audio threads."""
+    def __init__(self, on_model=None, on_upload=None):
+        self.on_model, self.on_upload = on_model, on_upload
+        self.selected = self.transcript = ""
+        self.proc = self.directory = self.model = None
+        self.count = self.last = 0
+
+    async def connect(self):
+        if self.proc and (self.proc.returncode is not None or self.count >= 8 or
+                          time.monotonic() - self.last >= 60):
+            await self.close()
+        if self.proc:
+            return
+        binary = shutil.which("codex")
+        if not binary:
+            raise RuntimeError("Online voice needs the Codex CLI. Install it and sign in first.")
+        self.directory = tempfile.TemporaryDirectory(prefix="opensky-voice-")
+        self.proc = await asyncio.create_subprocess_exec(
             binary, "app-server", "--listen", "stdio://", "-c", 'model_provider="openai"',
-            cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            cwd=self.directory.name, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, limit=2**21,
             env={k: v for k, v in os.environ.items() if k not in ("OPENAI_BASE_URL", "RUST_LOG")})
-        task = asyncio.create_task(exchange(proc, pcm, mode, stop))
+
+    async def close(self):
+        proc, self.proc = self.proc, None
+        self.model = None
+        self.count = 0
         try:
-            deadline = time.monotonic() + 35
-            while not stop.is_set():
-                if time.monotonic() >= deadline:
-                    raise RuntimeError("Online voice timed out. Check your connection or use offline voice.")
-                if task.done():
-                    return task.result()
-                await asyncio.sleep(.05)
-            return ""
-        except (OSError, ValueError, KeyError, TypeError):
-            raise RuntimeError("Online speech unavailable. Check your Codex version and sign-in.") from None
+            if proc:
+                if proc.returncode is None:
+                    proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.communicate(), 2)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    await proc.communicate()
+        except ProcessLookupError:
+            pass
         finally:
+            if self.directory:
+                self.directory.cleanup()
+                self.directory = None
+
+
+async def transcribe(pcm, mode, stop, *, commands=False, connection=None, on_model=None):
+    if stop.is_set() or not pcm or not any(pcm):
+        return ""
+    if len(pcm) > LIMIT or len(pcm) % 2:
+        raise ValueError("Repeat your request in under 18 seconds.")
+    session = connection or SpeechConnection(on_model)
+    session.transcript = ""
+    task = None
+    reusable = False
+    try:
+        await session.connect()
+        task = asyncio.create_task(exchange(session.proc, pcm, mode, stop,
+                                            commands=commands, session=session))
+        deadline = time.monotonic() + 35
+        while not stop.is_set():
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Online voice timed out. Check your connection or use offline voice.")
+            if task.done():
+                text = task.result()
+                session.count += 1
+                session.last = time.monotonic()
+                reusable = connection is not None and session.count < 8
+                return text
+            await asyncio.sleep(.025)
+        return ""
+    except (OSError, ValueError, KeyError, TypeError):
+        raise RuntimeError("Online speech unavailable. Check your Codex version and sign-in.") from None
+    finally:
+        if task:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            if proc.returncode is None:
-                proc.terminate()
-            try:
-                await asyncio.wait_for(proc.communicate(), 2)
-            except asyncio.TimeoutError:
-                proc.kill()
-                await proc.communicate()
+        if not reusable:
+            await session.close()
 
 
 class OnlineVoice:
-    """Send one clip. A separate local reply can confirm the displayed Drive task."""
+    """A single clip with optional local confirmation."""
     def __init__(self, device, mode, emit, unlocked):
         self.device, self.mode, self.emit, self._unlocked = device, mode, emit, unlocked
         self.stop = threading.Event()
@@ -168,7 +280,7 @@ class OnlineVoice:
         def done():
             return self.stop.is_set() or self.finish.is_set() or time.monotonic() >= deadline
         pcm, pending = bytearray(), bytearray()
-        speech = quiet = 0
+        gate = SpeechGate()
         next_meter = check_at = 0
         with closing(listen(self.device, done)) as blocks:
             for block in blocks:
@@ -186,42 +298,50 @@ class OnlineVoice:
                     frame = bytes(pending[:1024])
                     del pending[:1024]
                     pcm.extend(frame)
-                    if vad.score(frame) >= (.35 if speech else .5):
-                        speech += 1
-                        quiet = 0
-                    else:
-                        quiet += 1
-                    if speech < 4 and quiet > 6:
-                        speech = 0
-                        del pcm[:-16384]
+                    if not gate.feed(frame, vad.score(frame)):
+                        del pcm[:-12288]
                     if len(pcm) > LIMIT:
                         raise RuntimeError("Request too long. Speak for less than 18 seconds.")
-                    if speech >= 4 and quiet >= 32:
+                    # 640 ms of trailing silence, matching the local decoder.
+                    if gate.active and gate.quiet >= 20:
                         return pcm
-        if self.finish.is_set() and speech >= 4:
+        if self.finish.is_set() and gate.active:
             return pcm
         raise RuntimeError("No clear speech detected. Check your mic and try again.")
 
     def record(self):
         self.source = check_device(self.device)
         pcm = self.capture()
-        if self.stop.is_set() or not self.unlocked():
+        if self.stop.is_set() or not self.unlocked() or self.source != check_device(self.device):
             self.stop.set()
             return ""
         self.emit("sending", self.mode)
-        self.text = asyncio.run(transcribe(pcm, self.mode, self.stop))
+        self.text = asyncio.run(transcribe(pcm, self.mode, self.stop,
+                                           on_model=lambda name: self.emit("model", name)))
         if self.stop.is_set() or not self.unlocked():
+            self.stop.set()
+            return ""
+        if self.source != check_device(self.device):
             self.stop.set()
             return ""
         return self.text
 
+    def next_request(self, drive):
+        if not self.record() or not drive or self.stop.is_set() or scroll_command(self.text):
+            return False, None
+        target = direct_request(self.text)
+        return (False, target) if target else (self.confirm(), None)
+
     def confirm(self):
-        # Never pass the transcript itself to the command parser.
+        # Confirmation must be a separate, local utterance.
         if self.stop.is_set() or self.source != check_device(self.device):
             return False
         def done():
             return self.stop.is_set() or self.submit.is_set() or time.monotonic() >= deadline
-        self.decoder = Decoder(self.stop.is_set)
+        if self.decoder is None:
+            self.decoder = Decoder(self.stop.is_set)
+        else:
+            self.decoder.reset()
         deadline = time.monotonic() + 20
         self.decoder.cancelled = done
         self.emit("preview", self.text)

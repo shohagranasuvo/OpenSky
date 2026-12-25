@@ -23,6 +23,14 @@ class PermissionTests(unittest.TestCase):
         state.start()
         self.addCleanup(state.stop)
 
+    def test_auto_listen_is_private_and_optional(self):
+        self.assertFalse(permissions.auto_listen())
+        permissions.set_auto_listen(True)
+        self.assertTrue(permissions.auto_listen())
+        self.assertEqual((permissions.root() / "listen-on-open").stat().st_mode & 0o777, 0o600)
+        permissions.set_auto_listen(False)
+        self.assertFalse(permissions.auto_listen())
+
     def test_rotation_and_scope(self):
         self.assertTrue(permissions.save_token("previous"))
         token = permissions.root() / "drive-monitor.token"

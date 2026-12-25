@@ -112,6 +112,7 @@ class VoiceJob(Job):
             self.monitor()
         except Exception as exc:
             error = str(exc)
+            self.pause.set()
         finally:
             if not self.finished.is_set():
                 self.worker.pause.set()

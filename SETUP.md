@@ -78,16 +78,18 @@ This downloads and verifies the multilingual Whisper base model (about 141 MiB).
 
 ## Try voice control
 
-1. Choose **Drive → Set up voice → English commands**. Pick your microphone, then **Desktop + microphone**. Leave the mouse and keyboard still.
-2. Wait for **Listening…** in the top bar. Say **open calculator**. The built-in shortcut should run without a wake word.
-3. Try **open Brave and play YouTube**. For a custom request, wait for the preview and say **confirm** or **cancel** within 20 seconds. Review the transcript carefully. Audio from nearby people or speakers can trigger commands.
-4. To change direction, say **actually, open Facebook**. Wait for **Confirm switch** and say **confirm**. Say **stop** to end control.
+1. Choose **Drive → Set up voice → English commands**. Pick your microphone and select **Quick voice**. End any previous desktop sharing session first.
+2. Wait for **Listening…**. Say **open calculator** or **open YouTube in Brave**. The app or site should open without a confirmation prompt. Quick voice works without Codex or a screen grant. Nearby voices and speaker audio can also trigger commands.
+3. Say **actually, open Facebook** within 15 seconds to reuse Brave. Say **stop** to end listening.
+4. For shortcuts or custom tasks, use **Desktop + microphone**. Leave the mouse and keyboard still during automation. For a custom task, review the preview and say **confirm** or **cancel** within 20 seconds.
 
 ## Online speech recognition
 
-Use **Online voice** in Drive or the microphone menu in Guide, Dry Run or Background. Select transcription or English translation, then click **Start online**. This uses the installed Codex app server and requires an audio-capable model on your account. OpenSky selects an available audio model automatically. The online path was tested with Codex CLI 0.180.0 signed in through ChatGPT. Your account and network must support it.
+In Drive, press **F8** from the OpenSky home screen. Check the selected microphone and translation mode, then press **Enter** or choose **Start hands-free**. Choose **One request** to send a single clip. Guide, Dry Run and Background support one editable transcript through **Start online**. Online voice requires a network connection and an audio-capable model on your Codex account.
 
-In Drive, confirm the preview by voice or edit it and click **Run task**. If you miss the 20-second window, check the text box and press Enter. In the other modes, review and send the transcription as a typed task. To submit another clip, start online voice again. Commands during execution, including **stop**, still use local English recognition.
+In hands-free mode, start speaking once **Listening…** appears. Pause briefly between requests. OpenSky listens even while it transcribes earlier clips and runs tasks. Recognized instructions start automatically in order. Nearby speech can also reach OpenAI and trigger actions. Voice input has no idle or total time limit. Keep each instruction under 18 seconds. Network and account limits apply.
+
+Say **cancel** to discard waiting instructions and stop the current task, **clear memory** to forget recent context, or **stop listening** to end the session. **Ctrl+Alt+X** stops immediately. A screen lock, a change of microphone, an explicit pause or a sensitive action requiring review ends hands-free mode. Manual takeover cancels pending work and waits for a new instruction. Screen sharing still expires independently. A new desktop command can request access again.
 
 ## Remembering permissions
 
@@ -105,6 +107,7 @@ After the first approval, the GTK app reuses the Drive connection and requests a
 | Desktop approval unavailable | Close any older OpenSky window. Launch the updated GTK app, choose a desktop mode and approve Ubuntu’s screen picker. A declined request does not run. |
 | No screen picker | Check that you are in a GNOME Wayland desktop session. Run `./OpenSky --check`. Run `.venv/bin/python -I check_connection.py` to request a temporary screen connection, report its size and close it without sending input. |
 | Microphone unavailable | Check Ubuntu Settings → Sound, unmute the desired input and refresh the device list. Use Desktop only if you prefer text. |
+| Scrolling does not move the page | Focus the page itself. OpenSky uses Page Down and Page Up. Some apps handle these keys differently, especially when a text field or menu has focus. Use Online voice or Desktop + microphone for scrolling. |
 | Online voice unavailable | Check your connection and Codex sign-in. If the account lists no audio model, use local speech or text input. |
 | Very low input or wrong microphone | Select the digital microphone or headset in OpenSky and check the level in Ubuntu Settings → Sound. Playback monitors and unplugged ports are excluded. |
 | No blue icon | Install the AppIndicator package from step 1. Enable Ubuntu AppIndicators in Extensions and restart OpenSky. Other desktops may show only the icon. |

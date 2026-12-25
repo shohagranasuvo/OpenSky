@@ -22,17 +22,65 @@ class Decisions(unittest.TestCase):
                      "I was told to open YouTube", "Send this message", "Open my bank in Brave"):
             self.assertFalse(voice.direct_request(task))
 
-    def test_direct_needs_transfer_and_confidence(self):
+    @patch.object(voice, "open_app")
+    def test_direct_bypasses_worker_only_when_confident(self, launch):
         with patch.object(voice, "Session", FakeSession):
             run = voice.VoiceSession(Mock(), "fake")
         run.transfer = True
         run.handle("open Brave and play YouTube", .59)
         self.assertFalse(run.confirmed_task)
         self.assertTrue(run.request)
+        launch.assert_not_called()
         run.handle("cancel", 1)
         run.handle("open Brave and play YouTube", .9)
-        self.assertTrue(run.confirmed_task)
+        self.assertFalse(run.confirmed_task)
+        launch.assert_called_once_with("brave", "https://www.youtube.com/")
         self.assertEqual(run.session.calls, ["frame", "check"])
+
+    def test_exact_targets(self):
+        for text in ("Please open YouTube in Brave.", "Open Brave and play YouTube!",
+                     "Open Sky, launch Brave browser and go to you tube", "visit youtube.com using Brave"):
+            self.assertEqual(voice.direct_request(text), voice.Launch("youtube", "brave"))
+        self.assertEqual(voice.direct_request("Open the calculator on my computer."), voice.Launch("calculator"))
+        for text in ("Don't open Brave", "open youtube.com.evil", "send Open Brave",
+                     "open Brave and open files", "open github in Brave; delete files",
+                     "open YouTube in Brave and then send", "open Brave --incognito", "confirm"):
+            self.assertIsNone(voice.direct_request(text))
+
+    @patch.object(voice, "open_url")
+    @patch.object(voice, "DesktopAppInfo")
+    def test_named_browser_gets_only_the_fixed_uri(self, desktop, default):
+        target = voice.direct_request("Go to YouTube in Brave")
+        target.execute()
+        app = desktop.new.return_value
+        app.launch_uris.assert_called_once_with(["https://www.youtube.com/"], None)
+        app.launch.assert_not_called()
+        app.launch_uris.return_value = False
+        with self.assertRaises(RuntimeError):
+            target.execute()
+        default.assert_not_called()
+
+    @patch.object(voice, "open_app")
+    def test_quick_voice_stays_local(self, launch):
+        with patch.object(voice, "Session") as session:
+            run = voice.VoiceSession(Mock(), "fake", quick=True)
+        run.session.expired.return_value = run.session.paused.is_set.return_value = False
+        for phrase in ("next tab", "send a message", "delete a file", "confirm", "search"):
+            run.handle(phrase, 1)
+        run.handle("Open YouTube in Brave", .6)
+        self.assertIsNone(run.request)
+        self.assertFalse(run.confirmed_task)
+        launch.assert_not_called()
+        run.handle("Open YouTube in Brave", .9)
+        run.handle("Actually, open Facebook.", .97)
+        self.assertEqual(launch.call_count, 2)
+        launch.assert_called_with("brave", "https://www.facebook.com/")
+        run.session.screenshot.assert_not_called()
+        run.session.chord.assert_not_called()
+        run.session.start.assert_not_called()
+        run.session.paused.is_set.return_value = True
+        run.handle("Open Brave", 1)
+        self.assertEqual(launch.call_count, 2)
 
     def test_confirmation_requires_agreement(self):
         decoder = Mock(dictation=False, too_long=False, audio=bytes(3200))
@@ -76,7 +124,14 @@ class Spoken(unittest.TestCase):
         with patch.object(voice, "Session", FakeSession):
             run = voice.VoiceSession(Mock(), "fake")
         run.handle(*self.speak("scroll down"))
-        self.assertEqual(run.session.calls[-1][-1], 4)
+        self.assertEqual(run.session.calls[-1], ("keys", [65366]))
+
+    @patch.object(voice, "open_app")
+    def test_spoken_youtube(self, launch):
+        with patch.object(voice, "Session", FakeSession):
+            run = voice.VoiceSession(Mock(), "fake")
+        run.handle(*self.speak("open YouTube in Brave"))
+        launch.assert_called_once_with("brave", "https://www.youtube.com/")
 
     def test_voice_task_and_confirmation(self):
         with patch.object(voice, "Session", FakeSession):

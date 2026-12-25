@@ -11,6 +11,80 @@ import background
 import server
 
 
+class ScrollTests(unittest.TestCase):
+    def setUp(self):
+        from test_setup import Sandbox
+        self.session = Sandbox()
+        self.session.remember = True
+        self.addCleanup(self.session.close)
+        self.session.monitor = Mock(side_effect=self.arm)
+        self.events = []
+        self.job = background.ScrollJob("Scroll down.", lambda *e: self.events.append(e), "scroll down")
+        self.job.desktop = self.session
+
+    def arm(self, *, ocr):
+        self.assertFalse(ocr)
+        self.session.parked = False
+        self.session.paused.clear()
+
+    def test_parked_grant_key_only(self):
+        self.session.park()
+        with patch.object(background, "command", side_effect=AssertionError("unexpected Codex")):
+            self.job.run()
+        self.assertEqual(self.session.events, [("NotifyKeyboardKeysym", (65366, 1)),
+                                               ("NotifyKeyboardKeysym", (65366, 0))])
+        self.assertIs(self.job.returned, self.session)
+        self.assertTrue(self.session.parked)
+        self.assertEqual(self.events[-1][0], "finished")
+
+    def test_tab_navigation_skips_planner(self):
+        self.job.action = "next tab"
+        with patch.object(background, "command", side_effect=AssertionError("Unexpected planner")):
+            self.job.run()
+        self.assertEqual(self.events[-1][0], "finished")
+        self.assertEqual([args for _, args in self.session.events],
+                         [(65507,1), (65289,1), (65289,0), (65507,0)])
+
+    def test_fast_pointer_never_clicks(self):
+        from voice import navigation_command
+        self.job.action = navigation_command("Move the cursor to the bottom-right corner.")
+        with patch.object(background, "command", side_effect=AssertionError("Unexpected planner")):
+            self.job.run()
+        self.assertEqual(self.events[-1][0], "finished")
+        self.assertEqual([e[0] for e in self.session.events],
+                         ["NotifyPointerMotionAbsolute", "NotifyPointerMotion"])
+        self.assertIsNone(navigation_command("move the pointer to the center and click"))
+        self.assertIsNone(navigation_command("move the mouse to the center of the dialog"))
+
+    def test_only_complete_shortcuts_go_direct(self):
+        from voice import navigation_command
+        self.assertEqual(navigation_command("Please open a new tab."), "new tab")
+        self.assertEqual(navigation_command("Next tab"), "next tab")
+        self.assertEqual(navigation_command("Switch windows."), "switch window")
+        for text in ("Don't zoom in", "close tab", "Open a new tab and search for cats",
+                     "zoom in on the picture", "press Enter", "type my password"):
+            self.assertIsNone(navigation_command(text))
+
+    def test_cancel_during_setup(self):
+        self.session.monitor.side_effect = lambda **kwargs: self.job.cancel.set()
+        self.job.run()
+        self.assertEqual(self.events[-1][0], "stopped")
+        self.assertFalse(any(name.startswith("Notify") for name, _ in self.session.events))
+
+    def test_takeover_before_scroll(self):
+        self.session.paused.set()
+        self.job.run()
+        self.assertEqual(self.events[-1][0], "paused")
+        self.session.monitor.assert_not_called()
+        self.assertEqual(self.session.events, [])
+
+    def test_panel_still_focused(self):
+        self.job.panel_focused.set()
+        self.job.run()
+        self.assertEqual(self.events[-1][0], "failed")
+        self.assertFalse(any(name.startswith("Notify") for name, _ in self.session.events))
+
+
 class Background(unittest.TestCase):
     def setUp(self):
         self.events = []

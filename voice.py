@@ -13,6 +13,7 @@ import time
 from urllib.parse import quote_plus
 
 from gi.repository import Gio, GLib
+from interrupt import subscribe_stop
 try:
     from gi.repository.GioUnix import DesktopAppInfo
 except ImportError:
@@ -38,6 +39,7 @@ SITES = {
     "chess": "https://www.chess.com/",
     "canva": "https://www.canva.com/",
     "github": "https://github.com/",
+    "google": "https://www.google.com/",
     "browser": "https://www.google.com/",
 }
 SEARCH = {"search": "https://www.google.com/search?q=",
@@ -82,16 +84,102 @@ def command(heard):
     return action if action in COMMANDS else None
 
 
-def direct_request(heard):
-    """A closed set of browser requests can start Drive without a second utterance."""
+def scroll_command(heard):
+    """Only whole, untargeted page commands may go straight to the focused app."""
+    text = " ".join(re.sub(r"[.,!?।]", " ", heard.lower()).split())
+    text = re.sub(r"^(?:hey )?(?:open ?)?skye? ", "", text)
+    text = re.sub(r"^(?:can you |could you |please )+", "", text)
+    text = re.sub(r" please$", "", text)
+    match = re.fullmatch(r"(?:scroll(?: (?:this|the) page)?|page) (up|down)(?: one page)?", text)
+    if match:
+        return "scroll " + match[1]
+    match = re.fullmatch(r"(নিচে|নীচে|উপরে|ওপরে) স্ক্রল (?:করো|করুন|করে দাও)", text)
+    if match:
+        return "scroll down" if match[1] in ("নিচে", "নীচে") else "scroll up"
+    return None
+
+
+# Screen regions are inset to avoid triggering desktop hot corners. Movement
+# never implies a click. Named elements and compound requests need the planner.
+POINTER_REGIONS = {
+    "center": (.5, .5), "top left": (.12, .12), "top right": (.88, .12),
+    "bottom left": (.12, .88), "bottom right": (.88, .88),
+    "top center": (.5, .12), "bottom center": (.5, .88),
+    "center left": (.12, .5), "center right": (.88, .5),
+}
+
+QUICK_KEYS = frozenset({"switch window", "show desktop", "new tab", "next tab",
+                        "previous tab", "zoom in", "zoom out", "reset zoom"})
+
+
+def navigation_command(heard):
+    """Accept one complete, untargeted request. Never infer the app for a compound task."""
+    scroll = scroll_command(heard)
+    if scroll:
+        return scroll
+    words = " ".join(heard.lower().strip(" .!?।").split())
+    words = re.sub(r"^(?:(?:hey )?(?:open ?)?sky[, ]+)?(?:please |can you |could you )*", "", words)
+    words = re.sub(r" please$", "", words)
+    move = re.fullmatch(r"move (?:my |the )?(?:cursor|mouse|pointer) to (?:the )?"
+                        r"([a-z -]+?)(?: corner)?(?: of (?:the |my )?screen)?", words)
+    if move:
+        region = move[1].replace("-", " ").replace("centre", "center").replace("middle", "center")
+        if region in POINTER_REGIONS:
+            return "move pointer to " + region
+    words = {"open a new tab": "new tab", "open new tab": "new tab",
+             "switch windows": "switch window", "switch to the next tab": "next tab",
+             "go to the next tab": "next tab", "go to the previous tab": "previous tab",
+             "switch to the previous tab": "previous tab", "show the desktop": "show desktop",
+             "reset the zoom": "reset zoom"}.get(words, words)
+    return words if words in QUICK_KEYS else None
+
+
+@dataclass(frozen=True)
+class Launch:
+    name: str
+    browser: str = ""
+
+    def execute(self):
+        # Only dictionary values reach an installed app. Never forward transcribed URLs.
+        if self.name in SITES:
+            if self.browser:
+                open_app(self.browser, SITES[self.name])
+            else:
+                open_url(SITES[self.name])
+        else:
+            open_app(self.name)
+
+
+def direct_request(heard, recent_browser=""):
+    """Match the whole request. Extra instructions and unlisted targets need review."""
     text = " ".join(re.sub(r"[.,!?]", " ", heard.lower()).split())
-    text = re.sub(r"^(?:sky |please )+", "", text)
-    site = r"(?:youtube|you tube|y ?t|face ?book|chess (?:dot )?com|github)"
-    browser = r"(?:brave|firefox)(?: browser)?"
-    if re.fullmatch(rf"(?:open|launch) {browser} and (?:open|play|go to) {site}", text) or \
-            re.fullmatch(rf"(?:open|play|go to) {site} (?:in|on) {browser}", text):
-        return text.replace("chess dot com", "chess.com").replace("chess com", "chess.com")
-    return ""
+    text = re.sub(r"^(?:hey )?(?:open ?)?skye? ", "", text)
+    text = re.sub(r"^(?:please |can you |could you |actually |now )+", "", text)
+    text = re.sub(r" please$", "", text)
+    text = re.sub(r" on (?:my|this|the) (?:computer|pc|desktop)$", "", text)
+    text = re.sub(r"\b(?:fire fox|firefox)\b", "firefox", text)
+    text = re.sub(r"\b(brave|firefox) browser\b", r"\1", text)
+    browser = ""
+    first = re.fullmatch(r"(?:open|launch|start) (?:the )?(brave|firefox) and (?:then )?(.+)", text)
+    last = re.fullmatch(r"(.+) (?:in|on|using|with) (?:the |my )?(brave|firefox)", text)
+    if first:
+        browser, text = first.groups()
+    elif last:
+        text, browser = last.groups()
+    match = re.fullmatch(r"(open|start|launch|play|go to|visit|switch to) (?:the |my )?(.+)", text)
+    if not match:
+        return None
+    verb, target = match.groups()
+    site = re.sub(r" (?:dot )?com$", "", target)
+    site = {"y t": "youtube", "yt": "youtube", "you tube": "youtube", "face book": "facebook",
+            "fb": "facebook", "f b": "facebook", "git hub": "github", "can va": "canva",
+            "can v a": "canva"}.get(site, site)
+    if site in SITES and (site != "browser" or (not browser and target == site)):
+        return Launch(site, browser or (recent_browser if site != "browser" else ""))
+    app = ALIASES.get("open " + target, "open " + target)[5:]
+    if not browser and verb in ("open", "start", "launch") and app in APPS:
+        return Launch(app)
+    return None
 
 
 def replacement(heard, previous):
@@ -144,18 +232,23 @@ def check_device(device):
     return info["index"]
 
 
-def open_app(name):
-    app_id = APPS[name]
+def open_app(name, url=None):
+    ids = {"brave": ("brave-browser.desktop", "com.brave.Browser.desktop"),
+           "firefox": ("firefox.desktop", "org.mozilla.firefox.desktop")}
     app = None
-    try:
-        app = DesktopAppInfo.new(app_id)
-    except TypeError:
-        pass
-    if not app and app_id.endswith(("_brave.desktop", "_firefox.desktop")):
-        path = Path("/var/lib/snapd/desktop/applications") / app_id
-        if path.is_file():
-            app = DesktopAppInfo.new_from_filename(str(path))
-    if not app or not app.launch([], None):
+    for app_id in (APPS[name], *ids.get(name, ())):
+        try:
+            app = DesktopAppInfo.new(app_id)
+        except TypeError:
+            pass
+        if not app and app_id.endswith(("_brave.desktop", "_firefox.desktop")):
+            path = Path("/var/lib/snapd/desktop/applications") / app_id
+            if path.is_file():
+                app = DesktopAppInfo.new_from_filename(str(path))
+        if app and (url is None or app.supports_uris()):
+            break
+        app = None
+    if not app or not (app.launch_uris([url], None) if url else app.launch([], None)):
         raise RuntimeError(f"Could not open {name}. Check that it is installed.")
 
 
@@ -168,10 +261,19 @@ def run_local(session, action, small=False):
     # Same permission, fresh-frame and physical takeover checks as the MCP tools.
     session.screenshot()
     session.check(for_input=True)
-    if action in SHORTCUTS:
+    region = action.removeprefix("move pointer to ")
+    if region != action and region in POINTER_REGIONS:
+        x, y = POINTER_REGIONS[region]
+        width, height = session.view
+        session.pointer(int(width * x), int(height * y), "move")
+    elif action in SHORTCUTS:
         session.chord(key_symbols(*SHORTCUTS[action]))
     elif action in SCROLL:
-        session.notify("PointerAxisDiscrete", "ui", 0, SCROLL[action] // 2 if small else SCROLL[action])
+        if small:
+            session.notify("PointerAxisDiscrete", "ui", 0, SCROLL[action] // 2)
+        else:
+            # Page the focused view without positioning the pointer on a scaled monitor.
+            session.chord(key_symbols(*SHORTCUTS[action.replace("scroll", "page")]))
     elif action.startswith("open "):
         name = action[5:]
         if name in APPS:
@@ -272,8 +374,9 @@ class Decoder:
             return "[repeat confirm]", 0
         # If Whisper missed the requested browser, offer the longer interpretation
         # for review only. Never dispatch a shortcut from a truncated prefix.
-        if command(text) and direct_request(heard) and probability >= .55:
-            return direct_request(heard), min(probability, .64)
+        longer = direct_request(heard)
+        if command(text) and longer and longer.browser and probability >= .55:
+            return heard, min(probability, .64)
         return text or "[unclear speech]", probability
 
     def feed(self, data):
@@ -363,8 +466,11 @@ class Request:
 
 class VoiceSession:
     """One explicit consent, one portal, one decoder thread. Pausing releases the mic."""
-    def __init__(self, emit, device):
+    def __init__(self, emit, device, *, quick=False):
         self.device = device
+        self.quick = quick
+        self.browser = ""
+        self.browser_until = 0
         self.emit = emit
         self.session = Session()
         self.resume = threading.Event()
@@ -381,6 +487,7 @@ class VoiceSession:
 
     def pause(self):
         self.last_scroll = None
+        self.browser = ""
         self.session.paused.set()
 
     def interrupted(self):
@@ -392,16 +499,39 @@ class VoiceSession:
     def status(self, message):
         self.emit("listening", message)
 
+    def launch(self, target):
+        if self.quick:
+            self.session.check()
+        else:
+            self.session.screenshot()
+            self.session.check(for_input=True)
+        if self.interrupted():
+            return
+        target.execute()
+        self.last_scroll = None
+        self.browser = target.browser or (target.name if target.name in ("brave", "firefox") else "")
+        self.browser_until = time.monotonic() + 15
+        self.emit("action", "Open " + target.name)
+
     def handle(self, text, confidence):
         if self.interrupted() or not text:
             return
-        action = command(text)
+        action = scroll_command(text) or command(text)
         if action == "stop":
             self.stop()
             return
         if action == "pause":
             self.pause()
             return
+        if not self.request:
+            browser = self.browser if time.monotonic() < self.browser_until else ""
+            target = direct_request(text, browser)
+            if target and math.isfinite(confidence) and confidence >= (.55 if action else .65):
+                self.launch(target)
+                return
+            if self.quick:
+                self.status("Try “open YouTube in Brave” or “open calculator”. Say “stop” to finish.")
+                return
         if action == "cancel":
             self.request = None
             self.status("Cancelled. Say another command.")
@@ -434,12 +564,6 @@ class VoiceSession:
         if (not self.request and not action and math.isfinite(confidence)
                 and confidence >= .55 and text.isprintable() and not text.startswith("[")
                 and 1 <= len(text.strip()) <= 500 and any(c.isalpha() for c in text)):
-            direct = direct_request(text)
-            if direct and self.transfer and confidence >= .65:
-                self.session.screenshot()
-                self.session.check(for_input=True)
-                self.confirmed_task = direct
-                return
             self.request = Request("desktop task", time.monotonic() + 20, text.strip())
             self.emit("task_preview", self.request.text)
             return
@@ -459,6 +583,10 @@ class VoiceSession:
                 self.status("Request cancelled. Say another command.")
                 return
             request, self.request = self.request, None
+            target = direct_request(request.text) if request.kind == "desktop task" else None
+            if target:
+                self.launch(target)
+                return
             self.session.screenshot()
             self.session.check(for_input=True)
             if request.kind == "desktop task":
@@ -504,7 +632,10 @@ class VoiceSession:
                     started = True
                 now = time.monotonic()
                 if now >= check_at:
-                    if self.session.capture.sample()[1] != self.session.native:
+                    if self.quick and not self.session.unlocked():
+                        self.stop()
+                        return
+                    if not self.quick and self.session.capture.sample()[1] != self.session.native:
                         raise RuntimeError("Screen size changed. Start a new session.")
                     if check_device(device) != source_id:
                         raise RuntimeError("Microphone changed. Start again.")
@@ -546,16 +677,21 @@ class VoiceSession:
             decoder = self.decoder = Decoder(self.interrupted)
             if session.closed.is_set():
                 return
-            self.emit("permission", "Select one monitor and allow keyboard and mouse control.")
-            if not session.path:
-                session.start()
-            if session.closed.is_set():
-                return
-            session.monitor(ocr=False)
+            if self.quick:
+                session.check()
+                session.subscriptions.append(subscribe_stop(session.bus, session.closed))
+            else:
+                self.emit("permission", "Select one monitor and allow keyboard and mouse control.")
+                if not session.path:
+                    session.start()
+                if session.closed.is_set():
+                    return
+                session.monitor(ocr=False)
             while not session.expired() and not self.confirmed_task:
                 if session.paused.is_set():
                     self.request = None
-                    self.emit("paused", "Microphone off. Screen sharing is still on.")
+                    self.emit("paused", "Microphone off." if self.quick else
+                              "Microphone off. Screen sharing is still on.")
                     while not session.expired() and not self.resume.wait(.1):
                         pass
                     if session.expired():
@@ -563,7 +699,11 @@ class VoiceSession:
                     self.resume.clear()
                     if session.closed.wait(.4):
                         break
-                    session.arm()
+                    if self.quick:
+                        session.check()
+                        session.paused.clear()
+                    else:
+                        session.arm()
                     continue
                 self.stream(decoder, device)
         except Exception as error:

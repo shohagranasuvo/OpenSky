@@ -23,3 +23,6 @@ window.sky { background: #d8e1ef url("sky.png") center / cover no-repeat; color:
 .sky .composer button.send.text-button {border-radius:24px; padding:0 18px;}
 .sky dropdown button, .sky .mode-controls entry, .sky .mode-controls button { border-radius:18px; }
 .sky .mode-controls button label, .sky dropdown label { color:inherit; }
+
+.sky .model-info { background:rgba(255,255,255,.58); border-radius:16px; padding:9px 12px; }
+.sky .model-line { font-size:13px; color:#253e5b; font-weight:500; }

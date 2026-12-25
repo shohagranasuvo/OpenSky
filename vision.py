@@ -153,7 +153,7 @@ class Observer:
         while not (self.closed.is_set() or self.stopped.is_set()):
             with self.lock:
                 now = time.monotonic()
-                if (self.revision == self.read_revision or now-self.last_attempt < 0.65 or
+                if ((self.revision == self.read_revision and not self.problem) or now-self.last_attempt < 0.65 or
                     (now-self.last_change < 0.24 and now-self.last_attempt < 1.8)):
                     self.lock.wait(timeout=0.12)
                     continue
@@ -176,18 +176,30 @@ class Observer:
                 self.last_read, self.read_revision = self.last_attempt, rev
                 self.lock.notify_all()
 
+    def settle(self, before, check):
+        """Wait briefly for a changed scene and one quiet sampling interval."""
+        deadline = time.monotonic() + .65
+        with self.lock:
+            while True:
+                check()
+                now = time.monotonic()
+                changed = self.revision > before
+                if changed and now - self.last_change >= TICK + .02:
+                    return True
+                if now >= deadline:
+                    return False
+                self.lock.wait(timeout=min(.04, deadline - now))
+
     def observe(self, after, target, timeout):
         """Wait for a new scene or a matching line, interruptibly and with a deadline."""
         end = time.monotonic() + timeout
         needle = " ".join(target.casefold().split())
         with self.lock:
             while not (self.closed.is_set() or self.stopped.is_set()):
-                matches = [line for line in self.lines if needle in line.text.casefold()]
+                current = self.read_revision == self.revision > 0 and not self.problem
+                matches = [line for line in self.lines if needle in line.text.casefold()] if current else []
                 n = self.read_revision if needle else self.revision
                 ready = (after is None or n > after) and (bool(matches) if needle else n > 0)
-                if needle and self.read_revision < self.revision and time.monotonic()-self.last_change > 0.24:
-                    # A settled replacement frame must be scanned before treating old text as a match.
-                    ready = False
                 remaining = end-time.monotonic()
                 if ready or remaining <= 0:
                     now = time.monotonic()
@@ -196,7 +208,7 @@ class Observer:
                         "change_box":self.region, "ocr_revision":self.read_revision,
                         "ocr_age_ms":round((now-self.last_read)*1000) if self.read_revision else None,
                         "ocr_status":self.problem or ("current" if self.revision==self.read_revision>0 else "updating"),
-                        "new_text":[line.text[:180] for line in self.added[:10]] if not needle else [],
+                        "new_text":[line.text[:180] for line in self.added[:10]] if current and not needle else [],
                         "lines":matches[:12] if needle else matches[:50],
                     }
                 self.lock.wait(timeout=min(remaining,0.08))

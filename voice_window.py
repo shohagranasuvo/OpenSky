@@ -1,6 +1,7 @@
-"""Consent and live status UI for OpenSky. Opening the window never starts capture."""
+"""Consent and live status UI for OpenSky. Automatic translation is an explicit per-user preference."""
 from pathlib import Path
 import time
+import re
 import sys
 import threading
 
@@ -14,12 +15,14 @@ from interrupt import shortcut, subscribe_stop
 from portal import Session
 import permissions
 import topbar
+from model_info import AUDIO_MODEL, DRIVE_MODEL, model_name, valid_id
 from online_voice import OnlineVoice, TRANSCRIBE, TRANSLATE
-from background import Job
+from background import Job, ShortcutJob
+from continuous import ContinuousVoice, control, MAX_WAIT, CORRECTION
 from conversation import Conversation
 from linux_engine import LinuxJob, MODES, ENGINE, PROVIDERS, validate
 from voice_control import VoiceJob
-from voice import VoiceSession, microphones, pulse, replacement
+from voice import VoiceSession, direct_request, microphones, pulse, replacement, scroll_command, navigation_command
 
 
 def label(text, css=None):
@@ -47,6 +50,8 @@ LANGUAGES = {"English commands": "en", "Online · Speech to text": TRANSCRIBE,
 class Panel:
     def __init__(self, app):
         self.bar = None
+        self.audio_model = ""
+        self.last_drive_model = ""
         self.devices = []
         self.recent = []
         self.memory = Conversation()
@@ -64,6 +69,7 @@ class Panel:
         self.window.set_default_size(600, 600)
         self.window.set_decorated(False)
         self.window.connect("close-request", self.close)
+        self.window.connect("notify::is-active", self.track_focus)
         self.escape_at = 0
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self.escape)
@@ -112,6 +118,13 @@ class Panel:
         handle = Gtk.WindowHandle()
         handle.set_child(header)
         col.append(handle)
+        model_box = Gtk.Box(orientation=vertical, spacing=3, margin_start=30, margin_end=30)
+        model_box.add_css_class("model-info")
+        self.speech_line = centered("", "model-line")
+        self.drive_line = centered("", "model-line")
+        model_box.append(self.speech_line)
+        model_box.append(self.drive_line)
+        col.append(model_box)
 
         middle = Gtk.Box(orientation=vertical, spacing=14, vexpand=True, valign=center,
                          margin_start=32, margin_end=32)
@@ -130,6 +143,8 @@ class Panel:
         self.meter = Gtk.LevelBar(min_value=0, max_value=1)
         middle.append(self.meter)
         self.heard = centered("", "note")
+        self.heard.set_lines(3)
+        self.heard.set_ellipsize(3)
         middle.append(self.heard)
         col.append(middle)
         self.activity = Gtk.Box(orientation=vertical, spacing=12, margin_start=30, margin_end=30)
@@ -181,6 +196,10 @@ class Panel:
         self.online_button = button("Online voice", self.online_setup)
         row.append(self.online_button)
         self.options.append(row)
+        self.automic = Gtk.CheckButton(label="Listen on open · translate speech with OpenAI and run commands")
+        self.automic.set_active(permissions.auto_listen())
+        self.automic.connect("toggled", self.set_automic)
+        self.options.append(self.automic)
         self.target = Gtk.Entry(placeholder_text="Optional private window · app name or pid:1234")
         self.options.append(self.target)
         col.append(self.options)
@@ -213,13 +232,19 @@ class Panel:
         self.tray.append(self.task)
         self.disclosure = centered("", "note")
         self.tray.append(self.disclosure)
-        self.scope = centered("Codex can see the screen and control input during tasks. OpenSky remembers access where supported. End sharing anytime.", "note")
+        self.scope = centered("Desktop modes allow screen, keyboard and mouse access. OpenSky asks before sending voice tasks to Codex.", "note")
         self.tray.append(self.scope)
         actions = Gtk.Box(spacing=10, homogeneous=True)
         self.primary = button("Desktop + microphone", self.activate, "suggested-action")
         self.secondary = button("Back", self.cancel)
         self.desktop_only = button("Desktop only", self.request_access)
-        self.tray.append(self.desktop_only)
+        self.quick_button = button("Quick voice", lambda: self.activate(quick=True), "suggested-action")
+        self.single_button = button("One request", self.single_online)
+        alternatives = Gtk.Box(spacing=10, homogeneous=True)
+        alternatives.append(self.desktop_only)
+        alternatives.append(self.quick_button)
+        alternatives.append(self.single_button)
+        self.tray.append(alternatives)
         actions.append(self.secondary)
         actions.append(self.primary)
         self.tray.append(actions)
@@ -237,12 +262,123 @@ class Panel:
         self.select_mode()
         self.text_panel.bind_property("visible", self.history_button, "visible", GObject.BindingFlags.SYNC_CREATE)
 
+    def set_automic(self, control):
+        try:
+            permissions.set_auto_listen(control.get_active())
+        except OSError:
+            self.message.set_text("Could not save the microphone preference.")
+            if control.get_active() != permissions.auto_listen():
+                control.set_active(permissions.auto_listen())
+
+    def listen_on_open(self):
+        if (not self.automic.get_active() or self.closing or not self.text_panel.get_visible()
+                or self.mode.get_selected() != 0):
+            return False
+        self.language.set_selected(2)
+        self.online_setup()
+        if self.devices:
+            self.start_online(TRANSLATE, hands_free=True)
+        return False
+
+    def track_focus(self, *_):
+        if self.job and not isinstance(self.job, LinuxJob):
+            worker = self.job.worker if isinstance(self.job, VoiceJob) else self.job
+            if self.window.is_active():
+                worker.panel_focused.set()
+            else:
+                worker.panel_focused.clear()
+
+    def model_lines(self, status):
+        run, job = self.online_request, self.job
+        online = isinstance(run, (ContinuousVoice, OnlineVoice))
+        listening = isinstance(run, ContinuousVoice) and run.ready and not run.stop.is_set()
+        busy = (listening and run.processing) or (online and status in ("Translating…", "Transcribing…"))
+        speech_id = model_name(self.audio_model or AUDIO_MODEL)
+        if self.current or isinstance(job, VoiceJob) or (self.dictation and not online):
+            speech = "Speech  ·  Local Whisper + Vosk"
+        elif busy:
+            speech = f"Speech  ·  {speech_id}  ·  " + ("Translating" if run.mode == TRANSLATE else "Transcribing")
+        elif listening or (online and status == "Listening…"):
+            state = "Speech detected" if listening and run.hearing else "Listening locally"
+            speech = f"{state}  ·  Silero VAD  ·  {speech_id} idle"
+        else:
+            speech = f"Voice AI  ·  {speech_id}  ·  Idle"
+        if listening:
+            speech += f"  ·  {run.clips_sent} sent"
+        if isinstance(job, ShortcutJob) or (not job and status in (*topbar.LOCAL.values(), "Opening app")):
+            planner = "Local action  ·  No planner"
+        elif isinstance(job, LinuxJob):
+            vendor, _, model = job.provider.partition(":")
+            planner = ("Offline demo  ·  Scripted" if job.mode == "demo" else
+                       f"Planner  ·  {vendor}  ·  {valid_id(model) or 'Provider default'}")
+        elif job:
+            worker = job.worker if isinstance(job, VoiceJob) else job
+            self.last_drive_model = worker.model
+            planner = f"Drive  ·  {model_name(worker.model)}  ·  Working"
+        elif self.mode.get_selected() == 4:
+            planner = "Offline demo  ·  Scripted"
+        elif self.mode.get_selected():
+            planner = "Planner  ·  " + PROVIDERS[self.vendor.get_selected()] + "  ·  Idle"
+        else:
+            planner = f"Drive  ·  {model_name(self.last_drive_model or DRIVE_MODEL)}  ·  Idle"
+        if self.memory.enabled and not self.mode.get_selected():
+            planner += f"  ·  {len(self.memory.rows)} in memory"
+        return speech, planner
+
     def indicate(self, status=""):
+        models = self.model_lines(status)
+        self.speech_line.set_text(models[0])
+        self.drive_line.set_text(models[1])
         if self.bar:
-            self.bar.update(status)
+            run = self.online_request
+            live = isinstance(run, ContinuousVoice) and run.ready and not run.stop.is_set()
+            job = self.job
+            working = job and not isinstance(job, ShortcutJob) and status in (
+                *topbar.STEPS.values(), "Starting task", "Working…")
+            speech = ""
+            if live and (job or self.requesting):
+                speech = "Hearing you" if run.hearing else "Transcribing" if run.processing else ""
+            active_model = ""
+            if working and not isinstance(job, LinuxJob):
+                active_model = model_name(self.last_drive_model)
+            elif run and (status in ("Transcribing…", "Translating…") or (live and run.processing)):
+                active_model = model_name(self.audio_model) if self.audio_model else ""
+            self.bar.update(status, models=models, active_model=active_model, live=live, waiting=len(run.pending) if live else 0,
+                            sharing=bool(self.grant or (job and job.scope[0] == "drive")),
+                            activity=topbar.goal(job.task) if working else "",
+                            number=len(job.steps) if working else 0, speech=speech,
+                            elapsed=int(time.monotonic() - self.started) if working else 0)
+
+    def bar_cancel(self):
+        run = self.online_request
+        if isinstance(run, ContinuousVoice) and not run.stop.is_set():
+            self.interrupt_voice(run, time.monotonic(), False)
+
+    def interrupt_voice(self, run, stamp, redirect):
+        run.stalled_task = None
+        run.discard_before = max(stamp, run.discard_before)
+        run.pending.clear()
+        if self.job:
+            if redirect and not self.job.cancel.is_set() and not getattr(self.job, "forget_result", False):
+                self.memory.remember(self.job.scope, self.job.task,
+                                     self.last_progress(self.job), interrupted=True,
+                                     plan=self.job.plan, progress=self.job.steps)
+            self.job.cancel.set()
+        if self.requesting:
+            run.replacing_access = self.requesting
+            self.requesting.closed.set()
+        run.transcript = run.translation = ""
+        self.render_transcript(run)
+        self.live_view(run, "Listening for the replacement…" if redirect else
+                       "Cancelled. Listening for the next command.")
+        status = "Switching tasks" if redirect else "Cancelled"
+        self.indicate(status)
+        GLib.timeout_add(1500, self.live_status, run, status)
 
     def bar_stop(self):
-        if self.job:
+        if isinstance(self.online_request, ContinuousVoice):
+            self.cancel()
+        elif self.job:
             self.stop_job()
         elif self.current or self.dictation:
             self.cancel()
@@ -256,6 +392,9 @@ class Panel:
         self.provider.set_placeholder_text("Default model" if self.vendor.get_selected() == 0 else "Model name")
 
     def escape(self, controller, key, code, state):
+        if key == Gdk.KEY_F8 and self.text_panel.get_visible() and not self.mode.get_selected():
+            self.online_setup()
+            return True
         if key != Gdk.KEY_Escape:
             self.escape_at = 0
             return False
@@ -264,7 +403,9 @@ class Panel:
         self.escape_at = now
         if not double:
             return False
-        if self.job:
+        if isinstance(self.online_request, ContinuousVoice):
+            self.cancel()
+        elif self.job:
             self.stop_job()
         elif self.current or self.dictation:
             self.cancel()
@@ -289,6 +430,7 @@ class Panel:
         self.connect_button.set_visible(n == 0 and not self.grant)
         self.talk_button.set_visible(n == 0)
         self.online_button.set_visible(n == 0)
+        self.automic.set_visible(n == 0)
         self.entry.set_visible(n != 4)
         self.mic_button.set_visible(n != 4)
         self.send.set_sensitive(n == 4 or bool(self.entry.get_text().strip()))
@@ -298,7 +440,7 @@ class Panel:
             self.send.set_icon_name("go-up-symbolic")
         self.send.set_hexpand(n == 4)
         self.message.set_text([
-            "Type a task or choose voice. Ubuntu may ask on first use.",
+            "Type a task or press F8 for online voice.",
             "Explain what’s on screen without clicking or typing.",
             "Preview a plan without sending mouse or keyboard input.",
             "Work inside one running app through Linux accessibility.",
@@ -308,6 +450,8 @@ class Panel:
                              "Offline · simulated screen" if n == 4 else
                              "Freefall for Linux  ·  Approved recipients are remembered")
         self.title.set_text("How can I help?" if n != 4 else "Try OpenSky")
+        if not self.job and not self.online_request:
+            self.indicate("Sharing" if self.grant else "")
         if n and not ENGINE.is_file():
             self.message.set_text("Install additional modes with ./install-engine.sh in the OpenSky folder.")
 
@@ -320,9 +464,13 @@ class Panel:
         box.append(label("This session only · choose a request to edit it."))
         memory = Gtk.CheckButton(label="Use recent context for follow-ups")
         memory.set_active(self.memory.enabled)
-        memory.connect("toggled", lambda control: self.memory.enable(control.get_active()))
+        def toggle_memory(control):
+            self.memory.enable(control.get_active())
+            if not self.memory.enabled and isinstance(self.online_request, ContinuousVoice):
+                self.online_request.stalled_task = None
+        memory.connect("toggled", toggle_memory)
         box.append(memory)
-        box.append(label("Share up to 6 recent requests and results with the same model for 30 minutes. Turning this off resets context."))
+        box.append(label("Keep 12 recent requests and results while hands-free is on, otherwise 6 for 30 minutes. Turning this off resets context."))
         scroll = Gtk.ScrolledWindow(vexpand=True)
         rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         scroll.set_child(rows)
@@ -395,10 +543,14 @@ class Panel:
         self.release.set_visible(False)
         self.connect_button.set_visible(self.mode.get_selected()==0)
         self.state.set_text("Mic off")
-        self.desktop_only.set_visible(self.tray.get_visible() and self.language.get_selected() == 0 and not self.dictation)
+        available = self.language.get_visible() and self.language.get_selected() == 0 and not self.mode.get_selected()
+        self.desktop_only.set_visible(available)
+        self.quick_button.set_visible(available and bool(self.devices))
         if self.activity.get_visible():
             self.footer.set_text("Sharing ended")
         self.message.set_text("Sharing ended. Saved access can be reused on your next task.")
+        if isinstance(self.online_request, ContinuousVoice):
+            self.live_view(self.online_request, "Screen sharing ended. Still listening.")
 
     def check_access(self, session):
         if session is not self.grant:
@@ -425,6 +577,10 @@ class Panel:
         self.title.set_text("Connecting to Ubuntu…")
         self.text_panel.set_visible(False)
         self.footer.set_text("Ctrl+Alt+X cancels the request")
+        if isinstance(self.online_request, ContinuousVoice):
+            self.state.set_text("Mic on")
+            self.render_transcript(self.online_request)
+            self.meter.set_visible(True)
         def connect():
             try:
                 session.start()
@@ -439,6 +595,18 @@ class Panel:
         if self.closing:
             session.close()
             self.window.close()
+        elif isinstance(self.online_request, ContinuousVoice) and self.online_request.replacing_access is session:
+            session.close()
+            run = self.online_request
+            run.replacing_access = None
+            self.live_view(run, "Previous request cancelled. Listening…")
+            self.dispatch_next(run)
+        elif isinstance(self.online_request, ContinuousVoice) and (session.expired() or error or self.online_request.stop.is_set()):
+            session.close()
+            run = self.online_request
+            run.pending.clear()
+            run.discard_before = time.monotonic()
+            self.live_view(run, error or "Sharing cancelled. Still listening.")
         elif error or session.expired():
             session.close()
             self.idle(error or "Sharing ended. Send your task to request access again.")
@@ -458,6 +626,12 @@ class Panel:
             return
         mode = MODES[self.mode.get_selected()]
         external = mode != "drive"
+        quick = navigation_command(text) if not external and not history else None
+        if not external and not history:
+            target = direct_request(text)
+            if target:
+                self.launch_direct(target, text)
+                return
         if external:
             try:
                 provider, target = validate(mode, PROVIDERS[self.vendor.get_selected()] + ":" + self.provider.get_text().strip(), self.target.get_text().strip())
@@ -469,7 +643,7 @@ class Panel:
             return
         session, self.grant = self.grant, None
         self.release.set_visible(False)
-        self.idle("Starting Linux mode…" if external else "Connecting to Codex…")
+        self.idle(topbar.navigation_status(quick) + "…" if quick else "Starting Linux mode…" if external else "Connecting to Codex…")
         self.text_panel.set_visible(False)
         self.activity.set_visible(True)
         self.redirect_row.set_visible(False)
@@ -491,22 +665,30 @@ class Panel:
             GLib.idle_add(self.job_event, job, kind, value)
         if external:
             job = LinuxJob(text, emit, mode, provider, target)
+        elif quick:
+            job = ShortcutJob(text, emit, quick, voice)
         else:
             job = VoiceJob(text, emit, voice) if voice else Job(text, emit, history)
         if isinstance(voice, OnlineVoice):
             voice.session = session
-        if voice:
+        if isinstance(job, VoiceJob):
             self.footer.set_text("Say “stop”, “pause” or “actually…” to change tasks")
         job.scope = (mode, provider, target) if external else (mode,)
-        worker = job.worker if voice else job
+        worker = job.worker if isinstance(job, VoiceJob) else job
         worker.desktop = session
-        worker.context = self.memory.hint(job.scope)
+        if not quick:
+            worker.context = self.memory.hint(job.scope)
         self.access_settings.set_sensitive(False)
         self.job = job
-        self.indicate("Starting task")
-        if voice and self.bar and self.bar.ready:
-            self.window.minimize()
+        if isinstance(self.online_request, ContinuousVoice):
+            self.meter.set_visible(True)
+            self.render_transcript(self.online_request)
         self.started = time.monotonic()
+        self.indicate(topbar.navigation_status(quick) if quick else "Starting task")
+        if not external:
+            self.track_focus()
+            if self.window.is_active() or (self.bar and self.bar.ready):
+                self.window.minimize()
         self.subscription = subscribe_stop(self.window.get_application().get_dbus_connection(), job.cancel)
         self.tick(job)
         GLib.timeout_add(500, self.tick, job)
@@ -516,7 +698,10 @@ class Panel:
         if self.job is not job:
             return False
         minutes, seconds = divmod(int(time.monotonic() - self.started), 60)
-        mode = "Mic on" if isinstance(job, VoiceJob) else "Running"
+        if self.bar and self.bar.last:
+            self.indicate(self.bar.last)
+        listening = isinstance(job, VoiceJob) or isinstance(self.online_request, ContinuousVoice)
+        mode = "Mic on" if listening else "Running"
         if isinstance(job, VoiceJob) and job.follow_until and not job.pending:
             left = max(0, int(job.follow_until - time.monotonic() + .99))
             self.state.set_text(f"Mic on  ·  {left}s left")
@@ -565,9 +750,13 @@ class Panel:
             return False
         if kind == "progress":
             if not job.cancel.is_set() and not job.pause.is_set():
-                self.indicate(topbar.step(value))
+                self.indicate(topbar.navigation_status(job.action) if isinstance(job, ShortcutJob)
+                              else topbar.step(value))
                 self.message.set_text(value[:115])
-                self.log.set_text("\n".join("•  " + step for step in job.steps[-15:]))
+                worker = job.worker if isinstance(job, VoiceJob) else job
+                plan = [f"{i}.  {step}" for i, step in enumerate(worker.plan, 1)]
+                recent = ["•  " + step for step in job.steps[-8:]]
+                self.log.set_text("\n".join((["Plan", *plan, "", "Activity"] if plan else []) + recent))
                 GLib.idle_add(self.scroll_end, job)
             return False
         self.window.get_application().get_dbus_connection().signal_unsubscribe(self.subscription)
@@ -594,10 +783,39 @@ class Panel:
             self.record(job, "finished" if done else "replaced", summary)
             self.start_job(value, voice=job.voice)
             return False
-        if kind == "finished":
-            self.memory.remember(job.scope, job.task, value)
+        live = isinstance(self.online_request, ContinuousVoice)
+        if kind == "finished" and not getattr(job, "forget_result", False) and (live or not isinstance(job, ShortcutJob)):
+            self.memory.remember(job.scope, job.task, value, plan=worker.plan, progress=worker.steps)
         self.pause_button.set_visible(True)
-        self.record(job, kind, value)
+        if not getattr(job, "forget_result", False):
+            self.record(job, kind, value)
+        if live:
+            run = self.online_request
+            if kind == "paused" and worker.review:
+                run.stop.set()
+            elif not run.stop.is_set():
+                if (kind == "finished" and isinstance(job, ShortcutJob) and self.memory.enabled
+                        and not getattr(job, "forget_result", False)):
+                    run.last_action = job.action
+                if kind in ("failed", "paused"):
+                    run.pending.clear()
+                    run.discard_before = time.monotonic()
+                if kind == "paused" and worker.stalled and self.memory.enabled and not getattr(job, "forget_result", False):
+                    history = ["Unverified plan: " + " / ".join(worker.plan), *worker.steps[-10:]]
+                    run.stalled_task = (job.task, history, time.monotonic())
+                    value = "Planner timed out. Say “resume task” to check the screen and continue."
+                elif kind == "paused":
+                    value = "Desktop control interrupted. Listening for a new instruction."
+                self.live_view(run, value)
+                status = {"finished": "Task ended", "failed": "Check OpenSky",
+                          "stopped": "Cancelled", "paused": "Task interrupted"}.get(kind)
+                if status:
+                    if kind == "paused" and worker.stalled:
+                        status = "Planner timed out"
+                    self.indicate(status)
+                    GLib.timeout_add(2400, self.live_status, run, status)
+                self.dispatch_next(run)
+                return False
         title = {"paused": "Paused", "stopped": "Stopped", "finished": "Result",
                  "failed": "Task interrupted"}[kind]
         self.indicate({"finished": "Task ended", "stopped": "Stopped", "paused": "Paused",
@@ -613,7 +831,8 @@ class Panel:
         self.scroll.get_vadjustment().set_value(0)
         self.pause_button.set_sensitive(True)
         self.stop_button.set_sensitive(True)
-        self.can_follow = kind == "finished" and self.memory.enabled and job.scope[0] != "demo"
+        self.can_follow = (kind == "finished" and not isinstance(job, ShortcutJob)
+                           and self.memory.enabled and job.scope[0] != "demo")
         self.stop_button.set_visible(kind != "finished" or self.can_follow)
         if kind == "paused":
             self.paused_job = job
@@ -662,6 +881,8 @@ class Panel:
             self.message.set_text("Waiting for the Linux client…")
             return
         if self.job:
+            if isinstance(self.online_request, ContinuousVoice):
+                self.online_request.stop.set()
             if isinstance(self.job, VoiceJob):
                 self.job.worker.pause.set()
             self.indicate("Pausing…")
@@ -676,6 +897,8 @@ class Panel:
 
     def stop_job(self):
         if self.job:
+            if isinstance(self.online_request, ContinuousVoice):
+                self.online_request.stop.set()
             self.indicate("Stopping…")
             self.job.cancel.set()
             self.stop_button.set_sensitive(False)
@@ -695,10 +918,14 @@ class Panel:
 
     def online_setup(self):
         if list(LANGUAGES.values())[self.language.get_selected()] not in (TRANSCRIBE, TRANSLATE):
-            self.language.set_selected(1)
-        self.voice_setup()
+            self.language.set_selected(2)
+        self.voice_setup(online=True)
+        if self.devices:
+            self.primary.grab_focus()
 
-    def voice_setup(self):
+    def voice_setup(self, online=False):
+        if not online and not self.mode.get_selected() and self.language.get_selected() in (1, 2):
+            self.language.set_selected(0)
         self.text_panel.set_visible(False)
         self.tray.set_visible(True)
         self.title.set_text("Connect your desktop")
@@ -712,35 +939,67 @@ class Panel:
         self.language_changed()
 
     def language_changed(self, *_):
+        self.primary.add_css_class("suggested-action")
         dictating = self.mode.get_selected() != 0 or self.language.get_selected() != 0
+        self.quick_button.set_visible(not dictating and not self.grant)
         self.scope.set_visible(not dictating)
         self.desktop_only.set_visible(not dictating and not self.grant)
         self.disclosure.set_visible(not dictating)
         online = list(LANGUAGES.values())[self.language.get_selected()]
+        self.single_button.set_visible(online in (TRANSCRIBE, TRANSLATE) and not self.mode.get_selected())
         if online in (TRANSCRIBE, TRANSLATE):
             self.title.set_text("Online voice")
             if self.devices:
-                self.message.set_text("Speak in any language. Review the English translation." if online == TRANSLATE
+                self.message.set_text("Speak in any language for an English command." if online == TRANSLATE
                                       else "Speak naturally. Keep your words in the original language.")
             self.disclosure.set_visible(True)
-            self.disclosure.set_text("Sends one voice clip to OpenAI using your Codex sign-in. Account limits apply."
-                                     + (" Drive listens locally for “confirm” after showing your words." if not self.mode.get_selected() else ""))
-            self.footer.set_text("Up to 18 seconds  ·  No screen needed for transcription")
-            self.primary.set_label("Start online")
+            if not self.mode.get_selected():
+                self.online_disclosure()
+                self.primary.set_label("Start hands-free")
+            else:
+                self.disclosure.set_text("Sends one voice clip to OpenAI using your Codex sign-in. Account limits apply.")
+                self.footer.set_text("Up to 18 seconds  ·  No screen needed for transcription")
+                self.primary.set_label("Start online")
             return
         self.footer.set_text("Ctrl+Alt+X stops sharing")
-        self.disclosure.set_text("Shortcuts and supported browser requests start immediately. Other tasks need “confirm”. "
-                                 "The mic stays on for corrections during Drive and 15 seconds after.")
+        self.disclosure.set_text("Quick voice opens apps and sites without confirmation or screen sharing." if not self.grant else
+                                 "Supported apps, sites and shortcuts run without confirmation.")
         if dictating:
             self.title.set_text("Dictate a task")
             self.primary.set_label("Start microphone")
             if self.devices:
                 self.message.set_text("One spoken request, transcribed locally. Review the text before sending.")
         else:
-            self.title.set_text("Connect your desktop")
+            self.title.set_text("Voice control")
             if self.devices:
-                self.message.set_text("Choose how to control Ubuntu.")
+                self.message.set_text("Wait for “Listening…” and say “Open YouTube in Brave”.")
+            if not self.grant:
+                self.primary.remove_css_class("suggested-action")
             self.primary.set_label("Desktop + microphone")
+
+    def launch_direct(self, target, text):
+        """Drive only. A launch needs neither a desktop grant nor a Codex turn."""
+        try:
+            if not Session().unlocked() or self.closing:
+                self.idle("Launch cancelled.")
+                return
+            target.execute()
+        except (GLib.Error, RuntimeError, OSError) as exc:
+            self.idle(str(exc))
+            self.entry.set_text(text)
+            return
+        status = topbar.LOCAL.get("Open " + target.name, "Opening app")
+        result = status + (" in " + target.browser.title() if target.browser else "")
+        self.memory.remember(("drive",), text, result + " requested. Verify current screen.")
+        self.idle(result + "…")
+        if self.entry.get_text().strip() == text:
+            self.entry.set_text("")
+        self.indicate(status)
+        def clear():
+            if self.bar and self.bar.last == status and not (self.current or self.job or self.dictation):
+                self.indicate("Sharing" if self.grant else "")
+            return False
+        GLib.timeout_add(1800, clear)
 
     def send_text(self):
         if self.current or self.task.get_visible():
@@ -762,7 +1021,6 @@ class Panel:
         self.state.set_text("Sharing · Mic off" if self.grant else "Mic off")
         self.tray.set_visible(False)
         self.title.set_text("How can I help?")
-        self.footer.set_text("Enter sends to Codex with screen, keyboard and mouse access")
         self.text_panel.set_visible(True)
         self.select_mode()
         self.entry.grab_focus()
@@ -771,6 +1029,7 @@ class Panel:
         self.meter.set_visible(False)
         self.heard.set_visible(False)
         self.heard.set_text("")
+        self.heard.set_tooltip_text(None)
         self.meter.set_value(0)
         for bar, height in self.bars:
             bar.set_size_request(7, height)
@@ -778,9 +1037,12 @@ class Panel:
         self.task.set_visible(False)
         self.disclosure.set_visible(True)
         self.primary.set_label("Desktop + microphone")
+        self.primary.add_css_class("suggested-action")
         self.scope.set_visible(False)
         self.language.set_visible(False)
         self.desktop_only.set_visible(False)
+        self.quick_button.set_visible(False)
+        self.single_button.set_visible(False)
         self.secondary.set_label("Back")
         self.secondary.remove_css_class("destructive-action")
 
@@ -806,25 +1068,298 @@ class Panel:
             self.mic.set_model(None)
             self.message.set_text(f"Voice unavailable — {error}")
         self.primary.set_sensitive(bool(self.devices))
+        self.quick_button.set_sensitive(bool(self.devices))
+        self.single_button.set_sensitive(bool(self.devices))
 
-    def start_online(self, mode):
-        device = self.devices[self.mic.get_selected()]
+    def online_disclosure(self):
+        self.disclosure.set_text("Detected speech, including nearby voices, goes to OpenAI. "
+                                 "Commands run automatically. Say “cancel” or “actually…” to interrupt.")
+        self.footer.set_text("Say “stop listening” or press Ctrl+Alt+X  ·  18 seconds per command")
+
+    def live_view(self, run, message):
+        if run is not self.online_request or run.stop.is_set() or self.requesting or self.job:
+            return
+        self.activity.set_visible(False)
+        self.text_panel.set_visible(False)
+        self.tray.set_visible(True)
+        self.inputs.set_visible(False)
+        self.language.set_visible(False)
+        self.single_button.set_visible(False)
+        self.primary.set_sensitive(True)
+        self.primary.set_label("Finish speaking")
+        self.secondary.set_label("Stop listening")
+        self.secondary.add_css_class("destructive-action")
+        self.online_disclosure()
+        if run.mode == TRANSLATE:
+            self.footer.set_text("Bangla + English  ·  Say “stop listening” or press Ctrl+Alt+X")
+        self.state.set_text("Sharing · Mic on" if self.grant else "Mic on")
+        self.meter.set_visible(True)
+        self.title.set_text("Hearing you…" if run.hearing else "Listening…")
+        self.message.set_text(message[:180])
+        self.indicate("Hearing you" if run.hearing else "Listening…")
+
+    def render_transcript(self, run):
+        source, command = run.transcript, run.translation
+        text = "You said “" + source[:180] + "”" if source else ""
+        if text and command and source.casefold().strip(" .!?") != command.casefold().strip(" .!?"):
+            text += "\n→ " + command[:180]
+        self.heard.set_text(text)
+        self.heard.set_tooltip_text(text or None)
+        self.heard.set_visible(bool(text))
+
+    def live_event(self, run, event, value):
+        if self.online_request is not run:
+            return False
+        if event == "stopping":
+            run.pending.clear()
+            if self.job:
+                self.job.cancel.set()
+            if self.requesting:
+                self.requesting.closed.set()
+            if self.grant:
+                self.end_access()
+            self.state.set_text("Mic off")
+            self.indicate("Stopping…")
+            return False
+        if event == "ended":
+            self.window.get_application().get_dbus_connection().signal_unsubscribe(run.subscription)
+            self.online_request = self.dictation = None
+            self.memory.continuous = False
+            if self.closing:
+                self.window.close()
+            elif self.paused_job:
+                self.indicate("Paused")
+            elif not self.job and not self.requesting:
+                self.idle(value)
+                if value != "Voice control stopped. Microphone off.":
+                    self.indicate("Voice error")
+                    self.window.present()
+            return False
+        if run.stop.is_set() or self.closing:
+            return False
+        busy = self.job or self.requesting
+        if event == "level":
+            if not run.ready:
+                run.ready = True
+                self.live_view(run, "Speak in Bangla or English. Pause briefly to send." if run.mode == TRANSLATE
+                               else "Speak a command. You can keep talking while I work.")
+            self.meter.set_value(value)
+            return False
+        if event == "model":
+            self.audio_model = valid_id(value)
+            self.indicate(self.bar.last if self.bar else "Listening…")
+            return False
+        if event == "uploaded":
+            run.clips_sent += 1
+            self.indicate(self.bar.last if self.bar else "Listening…")
+            return False
+        if event == "transcript":
+            stamp, original, translated = value
+            if stamp >= max(run.discard_before, run.interrupt_at) and time.monotonic() - stamp <= MAX_WAIT:
+                run.transcript, run.translation = original, translated
+                self.render_transcript(run)
+            return False
+        if event == "hearing":
+            run.hearing = value
+            if busy:
+                self.indicate(self.bar.last if self.bar else "Working…")
+            elif value:
+                self.title.set_text("Hearing you…")
+                self.indicate("Hearing you")
+            return False
+        if event == "processed":
+            run.processing = False
+            if run.hearing and not busy:
+                self.title.set_text("Hearing you…")
+                self.indicate("Hearing you")
+            elif self.bar:
+                self.indicate(self.bar.last)
+            return False
+        if event == "interrupt":
+            stamp, redirect = value
+            if stamp >= run.discard_before:
+                self.interrupt_voice(run, stamp, redirect)
+            return False
+        if event == "sending":
+            run.processing = True
+            if busy and self.bar:
+                self.indicate(self.bar.last)
+            if not busy:
+                self.title.set_text("Translating…" if value == TRANSLATE else "Transcribing…")
+                self.message.set_text("Listening for your next command…")
+                self.indicate("Mic on · Translating" if value == TRANSLATE else "Mic on · Transcribing")
+            return False
+        if event == "notice":
+            self.live_view(run, value)
+            if busy:
+                self.footer.set_text("Mic on  ·  " + value[:110])
+            else:
+                self.indicate("Voice error")
+                GLib.timeout_add(3000, self.live_status, run, "Voice error")
+            return False
+        if event != "instruction":
+            return False
+        stamp, text = value
+        if stamp < max(run.discard_before, run.interrupt_at) or time.monotonic() - stamp > MAX_WAIT:
+            self.live_view(run, "Skipped an earlier request. Listening…")
+            return False
+        correction = CORRECTION.match(text)
+        if correction:
+            source = run.transcript
+            self.interrupt_voice(run, stamp, True)
+            run.transcript, run.translation = source, text
+            text = correction[1].strip()
+        action = control(text)
+        if action == "ignore":
+            self.live_view(run, "No clear command. Please repeat it." if not text else "Listening for a command…")
+            return False
+        if action == "stop":
+            run.stop.set()
+            return False
+        if action == "models":
+            answer = (f"Silero VAD detects speech locally. Voice uses {model_name(self.audio_model or AUDIO_MODEL)}. "
+                      f"Drive uses {model_name(self.last_drive_model or DRIVE_MODEL)}.")
+            if busy:
+                self.footer.set_text(answer)
+            else:
+                self.live_view(run, answer)
+            self.indicate("Model info" if not busy else (self.bar.last if self.bar else "Working…"))
+            GLib.timeout_add(3500, self.live_status, run, "Model info")
+            return False
+        if action == "clear":
+            run.browser = run.last_action = ""
+            self.memory.clear()
+            self.recent.clear()
+            run.transcript = run.translation = ""
+            self.render_transcript(run)
+            if self.job:
+                self.job.forget_result = True
+            run.pending.clear()
+            run.stalled_task = None
+            self.live_view(run, "Recent context cleared.")
+            return False
+        if action == "cancel":
+            self.interrupt_voice(run, stamp, False)
+            return False
+        if not run.transcript:
+            run.transcript = run.translation = text
+        self.render_transcript(run)
+        if len(run.pending) >= 8:
+            self.message.set_text("Task queue full. Repeat the last command later.")
+            return False
+        run.pending.append((stamp, text))
+        if busy:
+            if self.bar:
+                self.indicate(self.bar.last or "Working…")
+            self.footer.set_text(f"Mic on  ·  {len(run.pending)} waiting  ·  Say “cancel” to clear")
+        else:
+            self.dispatch_next(run)
+        return False
+
+    def dispatch_next(self, run):
+        if run is not self.online_request or run.stop.is_set() or self.closing or self.job or self.requesting:
+            return
+        while run.pending:
+            stamp, text = run.pending.pop(0)
+            if time.monotonic() - stamp > MAX_WAIT or stamp < max(run.discard_before, run.interrupt_at):
+                self.live_view(run, "Old command skipped. Please repeat it.")
+                continue
+            try:
+                run.check()
+                if run.stop.is_set() or stamp < run.interrupt_at:
+                    return
+                if not self.memory.enabled:
+                    run.browser = run.last_action = ""
+                words = text.strip(" .!?").lower()
+                stalled = getattr(run, "stalled_task", None)
+                run.stalled_task = None
+                if words in ("resume", "resume task", "resume the task", "continue"):
+                    if stalled and self.memory.enabled and time.monotonic() - stalled[2] < 300:
+                        self.start_job(*stalled[:2])
+                        return
+                    if stalled or words in ("resume task", "resume the task"):
+                        self.live_view(run, "No recent timed-out task. Please say the full request.")
+                        continue
+                if words in ("again", "do it again", "one more time", "repeat that"):
+                    if not run.last_action:
+                        self.live_view(run, "Please name the action to repeat.")
+                        continue
+                    text = run.last_action
+                target = direct_request(text, run.browser)
+                if target:
+                    target.execute()
+                    if self.memory.enabled:
+                        if target.browser or target.name in ("brave", "firefox"):
+                            run.browser = target.browser or target.name
+                        run.last_action = text
+                    status = topbar.LOCAL.get("Open " + target.name, "Opening app")
+                    result = status + (" in " + target.browser.title() if target.browser else "")
+                    self.memory.remember(("drive",), text, result + " requested. Verify current screen.")
+                    self.recent.append((text, "drive · launch requested", result, 0))
+                    self.recent = self.recent[-12:]
+                    self.live_view(run, result)
+                    self.indicate(status)
+                    GLib.timeout_add(1400, self.live_status, run, status)
+                    continue
+                run.last_action = ""
+                self.start_job(text)
+                if not self.job and not self.requesting:
+                    self.live_view(run, self.message.get_text())
+                return
+            except (RuntimeError, OSError, GLib.Error) as exc:
+                self.live_view(run, str(exc))
+                self.indicate("Check OpenSky")
+                GLib.timeout_add(3000, self.live_status, run, "Check OpenSky")
+
+    def live_status(self, run, status):
+        if (self.online_request is run and self.bar and self.bar.last == status
+                and not run.hearing and not run.processing and not run.stop.is_set() and not self.job and not self.requesting):
+            self.indicate("Listening…")
+        return False
+
+    def single_online(self):
+        self.start_online(list(LANGUAGES.values())[self.language.get_selected()])
+
+    def start_online(self, mode, *, hands_free=False):
+        if self.online_request is not None or self.dictation is not None or self.closing:
+            return
         drive = self.mode.get_selected() == 0
+        if hands_free and drive and not shortcut():
+            self.message.set_text("Stop shortcut missing. Run ./install.sh to restore Ctrl+Alt+X.")
+            return
+        device = self.devices[self.mic.get_selected()]
         bus = self.window.get_application().get_dbus_connection()
+        self.language.set_visible(False)
+        self.inputs.set_visible(False)
+        self.single_button.set_visible(False)
+        self.primary.set_sensitive(False)
+        self.primary.set_label("Finish speaking")
+        if hands_free and drive:
+            def live_emit(event, value):
+                GLib.idle_add(self.live_event, run, event, value)
+            run = self.online_request = ContinuousVoice(device, mode, live_emit, Session().unlocked)
+            self.dictation = run.stop
+            run.subscription = subscribe_stop(bus, run.stop)
+            self.memory.continuous = True
+            self.online_disclosure()
+            self.secondary.set_label("Stop listening")
+            self.secondary.add_css_class("destructive-action")
+            self.message.set_text("Starting the microphone…")
+            self.indicate("Starting mic")
+            threading.Thread(target=run.run, name="opensky-live-voice").start()
+            return
         def emit(event, value):
             GLib.idle_add(self.online_update, run, event, value)
         run = self.online_request = OnlineVoice(device, mode, emit, Session().unlocked)
         self.dictation = run.stop
         subscription = subscribe_stop(bus, run.stop)
-        self.language.set_visible(False)
-        self.inputs.set_visible(False)
-        self.primary.set_sensitive(False)
-        self.primary.set_label("Finish speaking")
         self.secondary.set_label("Cancel")
+        self.disclosure.set_text("Sending one request to OpenAI. In Drive, scrolling uses desktop access.")
+        self.footer.set_text("Up to 18 seconds  ·  Ctrl+Alt+X cancels")
         self.message.set_text("Starting the microphone…")
         self.indicate("Starting mic")
 
-        def finish(spoken, error):
+        def finish(spoken, target, error):
             bus.signal_unsubscribe(subscription)
             self.online_request = self.dictation = None
             if self.closing:
@@ -834,14 +1369,18 @@ class Panel:
             text = self.task.get_text().strip() if visible else run.text
             approved = run.submit.is_set() or (spoken and text == run.text)
             if run.stop.is_set() or not run.unlocked():
-                self.idle("Online voice cancelled.")
+                self.idle("Online voice stopped. Microphone off.")
+            elif target and drive and not error and not visible:
+                self.launch_direct(target, text)
+            elif drive and not visible and not error and scroll_command(text):
+                self.start_job(text, voice=run)
             elif text and drive and approved and not error:
                 self.idle("Starting your task…")
                 if spoken and not run.submit.is_set():
                     self.start_job(text, voice=run)
                 else:
                     self.start_job(text)
-                if not self.job and not self.requesting:
+                if not self.job and not self.requesting and not direct_request(text):
                     self.entry.set_text(text)
             else:
                 self.idle(error or "Review the words, then press Enter to send.")
@@ -852,32 +1391,38 @@ class Panel:
 
         def worker():
             spoken, error = False, ""
+            target = None
             try:
-                if run.record() and drive and not run.stop.is_set():
-                    spoken = run.confirm()
+                spoken, target = run.next_request(drive)
             except Exception as exc:
                 error = str(exc) if isinstance(exc, RuntimeError) else "Online voice unavailable. Check Codex and the microphone."
-            GLib.idle_add(finish, spoken, error)
+            GLib.idle_add(finish, spoken, target, error)
         threading.Thread(target=worker, name="opensky-online-voice").start()
 
     def online_update(self, run, event, value):
         if self.online_request is not run or run.stop.is_set():
             return False
+        if event == "model":
+            self.audio_model = valid_id(value)
+            self.indicate(self.bar.last if self.bar else "Transcribing…")
+            return False
         if event == "listening":
             self.state.set_text("Mic on")
             self.title.set_text("Listening…")
             self.indicate("Listening…")
-            self.message.set_text("Pause for a second when you finish speaking.")
+            self.message.set_text("Pause briefly when you finish speaking.")
+            self.primary.set_label("Finish speaking")
             self.primary.set_sensitive(not run.finish.is_set())
             self.meter.set_visible(True)
             self.meter.set_value(value)
         elif event == "sending":
+            self.heard.set_visible(False)
             self.meter.set_visible(False)
             self.state.set_text("Mic off")
             status = "Translating…" if value == TRANSLATE else "Transcribing…"
             self.indicate(status)
             self.title.set_text(status)
-            self.message.set_text("Waiting for OpenAI. No desktop action has started.")
+            self.message.set_text("Waiting for OpenAI. Ctrl+Alt+X cancels.")
             self.primary.set_sensitive(False)
             self.primary.set_label("Please wait")
         elif event == "preview":
@@ -885,7 +1430,7 @@ class Panel:
             self.indicate("Say confirm")
             self.title.set_text("Review your task")
             self.message.set_text("Say “confirm” or “cancel” in English within 20 seconds. You can also edit the text and press Enter.")
-            self.disclosure.set_text("Drive can see and control your desktop. Spoken confirmation keeps local voice controls on during the task and for 15 seconds after.")
+            self.disclosure.set_text("Drive can see and control your desktop. Spoken confirmation keeps voice controls on during the task and for 15 seconds after.")
             self.footer.set_text("Run task uses text only  ·  Ctrl+Alt+X stops")
             self.primary.set_label("Run task")
             self.primary.set_sensitive(True)
@@ -946,10 +1491,10 @@ class Panel:
             GLib.idle_add(finish, text, message)
         threading.Thread(target=record, name="opensky-dictate").start()
 
-    def activate(self):
+    def activate(self, quick=False):
         if self.online_request:
             if self.task.get_visible():
-                if not self.task.get_text().strip():
+                if not self.online_request.reviewed.is_set() or not self.task.get_text().strip():
                     return
                 self.online_request.submit.set()
             else:
@@ -959,7 +1504,7 @@ class Panel:
         if self.language.get_visible():
             choice = list(LANGUAGES.values())[self.language.get_selected()]
             if choice in (TRANSCRIBE, TRANSLATE):
-                self.start_online(choice)
+                self.start_online(choice, hands_free=self.mode.get_selected() == 0)
                 return
             if self.mode.get_selected() != 0 or self.language.get_selected() != 0:
                 self.dictate()
@@ -979,19 +1524,24 @@ class Panel:
         if not shortcut():
             self.message.set_text("Stop shortcut missing. Check Ctrl+Alt+X and rerun ./install.sh.")
             return
+        if quick and (self.grant or self.mode.get_selected() != 0):
+            return
         device = self.devices[self.mic.get_selected()]
         try:
-            run = VoiceSession(lambda event, value: GLib.idle_add(self.update, run, event, value), device)
+            run = VoiceSession(lambda event, value: GLib.idle_add(self.update, run, event, value), device,
+                               quick=quick)
         except Exception as error:
             self.message.set_text(str(error))
             return
         self.language.set_visible(False)
         run.transfer = True
+        self.primary.add_css_class("suggested-action")
         run.session.remember = True
         if self.grant:
             run.session, self.grant = self.grant, None
             self.release.set_visible(False)
         self.desktop_only.set_visible(False)
+        self.quick_button.set_visible(False)
         self.scope.set_visible(False)
         self.current = run
         self.indicate("Starting mic")
@@ -1004,7 +1554,9 @@ class Panel:
         self.message.set_text("Loading local speech recognition. Microphone off.")
         self.primary.set_label("Pause")
         self.primary.set_sensitive(False)
-        self.secondary.set_label("Stop sharing")
+        self.secondary.set_label("Stop listening" if quick else "Stop sharing")
+        if quick:
+            self.footer.set_text("Apps and sites only  ·  Say “stop” or press Ctrl+Alt+X")
         self.secondary.add_css_class("destructive-action")
         threading.Thread(target=run.run, name="opensky-voice", daemon=False).start()
 
@@ -1092,6 +1644,9 @@ class Panel:
                 bar.set_size_request(7, int(height * (0.65 + peak)))
             self.heard.set_text(partial.replace("[unk]", "…") or "Listening for speech…")
         else:
+            if (event == "listening" and not run.quick and self.bar and self.bar.ready
+                    and self.state.get_text() == "Waiting for Ubuntu"):
+                self.window.minimize()
             self.indicate({"task_preview": "Say confirm", "preview": "Say confirm",
                            "paused": "Paused", "action": topbar.LOCAL.get(value, "Command sent"),
                            "dictate": "Dictating…",
@@ -1115,7 +1670,7 @@ class Panel:
                 value = ("Say your task now. Review it before sending to Codex." if value == "ask codex"
                          else "Say your search now, then wait for the preview.")
             elif event == "action":
-                value = "Command sent  •  " + value
+                value = topbar.LOCAL.get(value, "Command sent  •  " + value)
                 GLib.timeout_add(1800, self.after_action, run, value)
             self.message.set_text(value)
         return False
@@ -1134,7 +1689,9 @@ def main():
         if not application.get_windows():
             application.panel = Panel(application)
             panel = application.panel
-            panel.bar = topbar.TopBar(panel.window.present, panel.bar_stop)
+            panel.bar = topbar.TopBar(panel.window.present, panel.bar_stop, panel.bar_cancel)
+            panel.indicate()
+            GLib.idle_add(panel.listen_on_open)
             application.connect("shutdown", lambda *_: panel.bar.close())
         application.panel.window.present()
     app.connect("activate", show)

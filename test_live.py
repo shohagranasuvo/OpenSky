@@ -27,6 +27,45 @@ class LiveTests(unittest.TestCase):
     def tearDown(self):
         server.desktop_stop()
 
+    def test_old_text_never_matches_during_transition(self):
+        from vision import Line
+        obs = Observer(self.s.capture, self.s.native, self.s.closed)
+        obs.revision, obs.read_revision = 2, 1
+        obs.last_change = time.monotonic()
+        obs.lines = obs.added = (Line("Old dialog", (1,2,3,4)),)
+        self.assertFalse(obs.observe(None, "Old dialog", 0)["condition_met"])
+        self.assertFalse(obs.observe(None, "", 0)["lines"])
+        self.assertFalse(obs.observe(None, "", 0)["new_text"])
+
+    def test_wait_for_delayed_frame(self):
+        obs = Observer(self.s.capture, self.s.native, self.s.closed)
+        def paint():
+            with obs.lock:
+                obs.revision += 1
+                obs.last_change = time.monotonic()
+                obs.lock.notify_all()
+        timer = threading.Timer(.20, paint)
+        timer.start()
+        self.assertTrue(obs.settle(0, self.s.input_ready))
+        timer.join()
+        self.assertGreaterEqual(time.monotonic()-obs.last_change, .14)
+        self.s.paused.set()
+        with self.assertRaises(Paused):
+            obs.settle(1, self.s.input_ready)
+
+    def test_planner_timeout(self):
+        from background import Job
+        job = Job("Inspect", lambda *args: None)
+        job.last_activity -= 16
+        job.watchdog()
+        self.assertTrue(job.waiting)
+        job.event({"type":"item.completed"})
+        job.watchdog()
+        self.assertFalse(job.waiting or job.pause.is_set())
+        job.last_activity -= 76
+        job.watchdog()
+        self.assertTrue(job.stalled and job.pause.is_set())
+
     def test_stop_key(self):
         old = self.s.call
         def cancel(*args, **kwargs):

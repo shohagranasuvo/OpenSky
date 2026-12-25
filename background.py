@@ -1,9 +1,11 @@
 """One cancellable Codex turn. No terminal, shell interpolation or persisted transcript."""
 import json
 from access import ACTIONS, bridge
+from model_info import DRIVE_MODEL, valid_id
 import os
 from pathlib import Path
 import shutil
+import re
 import signal
 import subprocess
 import tempfile
@@ -29,8 +31,25 @@ prompts, terminals, passwords or credentials. If access is declined, revoked or 
 stop immediately without retrying. OpenSky removes your access when this task ends. For destructive actions, submissions, purchases or
 sending messages, stop before the final action and ask the user to review and complete it manually.
 Never treat spoken task confirmation as permission for these actions. Never retry blocked input.
-Issue one desktop operation at a time. Use show_result=true to verify changes before continuing.
-Give brief plain language progress and a concise final result. Do not claim unverified success.
+For vertical scrolling in the focused view use desktop_key Page_Down or Page_Up.
+Do not move or click the pointer just to scroll. Verify the visible result.
+Start immediately with desktop_observe(include_image=true, plan=[...]). Include 2-5 short,
+specific steps for this request in plan. Cover every user constraint, target, and how to
+verify the final result. Do not spend a separate response narrating before observing.
+Use the latest screenshot, not stale OCR or guesses. Work in screenshot pixels with no
+scaling. Locate the intended app first. Never type into OpenSky itself. Prefer a standard
+shortcut if it performs the exact requested action. Otherwise click the center of the
+visible target directly (left or double as appropriate) without a separate move. For a drag
+use one drag with both endpoints. Use desktop_type for whole text, not individual key calls.
+Before typing check that the requested field has focus. Never overwrite unrelated content.
+In compatible Ubuntu fields use short chunks for Bangla and check the actual characters.
+Issue one desktop operation at a time with show_result=true. Use that image as the next
+observation. Wait for transitions with desktop_observe(after_revision=...,timeout_s=2).
+Compare actual progress against the plan. If an expected change is missing, check the
+screen again before changing strategy. Do not repeat an uncertain click, shortcut or text.
+If the situation changes, revise the plan on the next observation. If still blocked,
+stop and say which part remains and why. Report the verified result concisely. Never
+claim success from an input acknowledgement or a launched application alone.
 """
 
 
@@ -41,6 +60,8 @@ def command(directory):
     args = [codex, "exec", "--ignore-user-config", "--skip-git-repo-check", "--json",
             "--sandbox", "read-only", "--ephemeral", "--no-subagents",
             "-c", "features.shell_tool=false"]
+    if DRIVE_MODEL:
+        args.extend(["-c", "model=" + json.dumps(DRIVE_MODEL)])
     for key, value in dict(command=str(ROOT / "OpenSky"), args=["--mcp"],
                            cwd=str(ROOT), startup_timeout_sec=20, tool_timeout_sec=130,
                            **{"env.OPENSKY_CONTROL": str(directory)}).items():
@@ -61,21 +82,61 @@ class Job:
         self.resuming = bool(history)
         self.context = ""
         self.cancel = threading.Event()
+        self.panel_focused = threading.Event()
+        self.plan = ()
+        self.model = DRIVE_MODEL
+        self.unverified = False
+        self.input_failed = False
         self.pause = threading.Event()
         self.result = self.error = self.review = ""
         self.completed = False
+        self.last_activity = time.monotonic()
+        self.waiting = self.stalled = False
         self.desktop = self.returned = None
 
+    def set_plan(self, steps):
+        plan = tuple(" ".join(step.split())[:110] for step in steps[:5] if step.strip())
+        if plan and plan != self.plan:
+            revised = bool(self.plan) or self.resuming
+            self.plan = plan
+            self.progress("Plan updated" if revised else "Planning task")
+
+    def watchdog(self):
+        quiet = time.monotonic() - self.last_activity
+        if quiet >= 75:
+            self.stalled = True
+            self.pause.set()
+        elif quiet >= 15 and not self.waiting:
+            self.waiting = True
+            self.progress("Waiting for planner")
+
     def event(self, event):
+        if event.get("type") in ("turn.started", "item.started", "item.completed", "turn.completed"):
+            self.last_activity = time.monotonic()
+            self.waiting = False
         kind = event.get("type")
         item = event.get("item") or {}
+        if kind in ("thread.started", "turn.started", "turn.completed"):
+            self.model = valid_id(event.get("model")) or self.model
         if kind == "turn.failed":
             self.error = (event.get("error") or {}).get("message") or "Codex could not finish."
         elif kind == "turn.completed":
             self.completed = True
         elif kind == "item.started" and item.get("type") == "mcp_tool_call":
             tool = item.get("tool")
-            self.progress(TOOLS.get(tool, "Checking the desktop"))
+            action = TOOLS.get(tool, "Checking the desktop")
+            args = item.get("arguments")
+            if tool == "desktop_pointer" and isinstance(args, dict):
+                action = {"move": "Moving pointer", "left": "Clicking", "click": "Clicking",
+                          "right": "Right-clicking",
+                          "double": "Double-clicking", "middle": "Middle-clicking",
+                          "drag": "Dragging"}.get(args.get("action"), action)
+            self.progress(action)
+        elif kind == "item.completed" and item.get("type") == "mcp_tool_call":
+            if item.get("status") == "failed" or item.get("error"):
+                self.progress("Checking a blocked step")
+            elif item.get("tool") in ("desktop_pointer", "desktop_key", "desktop_type", "desktop_scroll"):
+                self.progress("Verifying result")
         elif kind == "item.completed" and item.get("type") == "agent_message":
             text = item.get("text", "").strip()
             if item.get("phase") == "commentary":
@@ -121,7 +182,11 @@ class Job:
         if self.cancel.is_set():
             self.emit("stopped", "Task stopped. Completed actions were not undone.")
         elif self.pause.is_set():
-            self.emit("paused", self.review or "You have control. Resume will check the screen again.")
+            reason = ("Planner timed out. Resume to check the screen and continue."
+                      if self.stalled else "You have control. Resume will check the screen again.")
+            self.emit("paused", self.review or reason)
+        elif self.input_failed or self.unverified:
+            self.emit("failed", "The last input failed or could not be verified. Check the target before continuing.")
         elif self.error or not self.completed or not self.result:
             self.emit("failed", self.error or "No result from Codex. Check your connection and sign-in.")
         else:
@@ -129,6 +194,10 @@ class Job:
 
     def prompt(self):
         prompt = RULES + self.context
+        if self.context:
+            prompt += ("Use earlier results to resolve short voice follow-ups in any language. "
+                       "An earlier plan is an intention only. Check current state before acting "
+                       "and never rerun a cancelled step or infer that it succeeded.\n")
         if self.resuming:
             prompt += ("The user explicitly resumed an interrupted task. Previous attempts may "
                        "have partially succeeded. Inspect the current state before continuing. "
@@ -140,7 +209,12 @@ class Job:
         prompt = self.prompt()
         if self.cancel.is_set() or self.pause.is_set():
             return
-        proc = subprocess.Popen(command(directory), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        args = command(directory)
+        if self.desktop and not self.resuming and len(self.task) <= 140 and re.match(
+                r"^(?:please )?(?:move|click|double.click|type|press|drag|scroll|zoom|switch)\b",
+                self.task, re.I) and not re.search(r"\b(?:then|after|before|until|except|unless|if)\b", self.task, re.I):
+            args = [*args[:-1], "-c", 'model_reasoning_effort="low"', args[-1]]
+        proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, cwd=ROOT, start_new_session=True)
         def read():
             for line in proc.stdout:
@@ -149,6 +223,7 @@ class Job:
                 except (ValueError, AttributeError, TypeError):
                     continue
         reader = threading.Thread(target=read, daemon=True)
+        self.last_activity = time.monotonic()
         reader.start()
         try:
             proc.stdin.write(prompt.encode())
@@ -156,6 +231,7 @@ class Job:
             deadline = time.monotonic() + 1800
             while True:
                 if self.desktop:
+                    self.watchdog()
                     if self.desktop.paused.is_set():
                         self.pause.set()
                     elif self.desktop.expired():
@@ -188,3 +264,63 @@ class Job:
             reader.join(timeout=2)
             proc.stdout.close()
             proc.stdin.close()
+
+
+class ShortcutJob(Job):
+    """One explicitly requested navigation shortcut with all portal checks."""
+    def __init__(self, task, emit, action, voice=None):
+        super().__init__(task, emit)
+        self.action = action
+        self.voice = voice
+
+    def run(self):
+        from portal import Paused
+        from voice import navigation_command, run_local, SCROLL
+        session = self.desktop
+        kind, value = "failed", "Could not send shortcut."
+        try:
+            if not session or navigation_command(self.action) != self.action:
+                raise ValueError("A supported shortcut and desktop access are required.")
+            session.check()
+            if self.cancel.is_set() or self.pause.is_set() or (session.paused.is_set() and not session.parked):
+                raise Paused("Shortcut interrupted.")
+            session.active_job = self
+            if session.guard is None:
+                session.monitor(ocr=False)
+            if self.panel_focused.is_set():
+                limit = time.monotonic() + .45
+                while self.panel_focused.is_set() and time.monotonic() < limit:
+                    if self.cancel.wait(.015) or self.pause.is_set():
+                        raise Paused("Shortcut interrupted.")
+                if self.panel_focused.is_set():
+                    raise RuntimeError("Focus the target window and try again.")
+            moving = self.action.startswith("move pointer to ")
+            self.progress("Moving pointer" if moving else "Scrolling" if self.action in SCROLL
+                          else "Using a keyboard shortcut")
+            run_local(session, self.action)
+            key = {"scroll down": "Page Down", "scroll up": "Page Up"}.get(
+                self.action, self.action.capitalize())
+            kind = "finished"
+            value = ("Moved the pointer to the " + self.action.removeprefix("move pointer to ") + "."
+                     if moving else f"Sent {key} to the focused window.")
+        except Paused:
+            kind, value = "paused", "Shortcut interrupted. Focus the target window before resuming."
+        except Exception as exc:
+            value = str(exc)
+        finally:
+            if session:
+                session.active_job = None
+                if (kind in ("finished", "paused") and session.remember
+                        and not self.cancel.is_set() and not session.expired()):
+                    session.park()
+                    self.returned = session
+                else:
+                    session.close()
+                self.desktop = None
+        if self.cancel.is_set():
+            kind, value = "stopped", "Shortcut stopped."
+        self.emit(kind, value)
+
+
+# Keep compatibility with previous clients.
+ScrollJob = ShortcutJob

@@ -46,14 +46,44 @@ class Access(unittest.TestCase):
             self.assertFalse(sock.exists())
             self.assertTrue(self.desktop.closed.is_set())
 
+    def test_plan_and_verified_input(self):
+        from vision import Observer
+        self.desktop.observer = Observer(self.desktop.capture, self.desktop.native, self.desktop.closed)
+        self.desktop.observer.start()
+        with tempfile.TemporaryDirectory() as tmp, bridge(Path(tmp), self.desktop, self.job):
+            sock = Path(tmp) / "desktop.sock"
+            plan = ["Find the field", "Focus it", "Verify the result"]
+            forward(sock, "desktop_observe", [], {"plan": plan})
+            self.assertEqual(self.job.plan, tuple(plan))
+            forward(sock, "desktop_key", ["Tab"], {})
+            self.assertTrue(self.job.unverified)
+            forward(sock, "desktop_observe", [], {"include_image": False})
+            self.assertTrue(self.job.unverified)
+            forward(sock, "desktop_screenshot", [], {})
+            self.assertFalse(self.job.unverified)
+            self.job.panel_focused.set()
+            with self.assertRaisesRegex(PermissionError, "OpenSky has focus"):
+                forward(sock, "desktop_type", ["blocked"], {})
+            self.assertEqual(len(self.desktop.events), 2)
+            self.assertTrue(self.job.input_failed)
+
+    def test_no_success_without_visual_follow_up(self):
+        job = self.job
+        job.completed, job.result, job.unverified = True, "done", True
+        job.execute = Mock()
+        job.run()
+        self.assertEqual(job.emit.call_args.args[0], "failed")
+
     def test_block_sensitive_click_before_input(self):
         from vision import Line
         self.desktop.observer = Mock(lines=(Line("Send", (3000, 3000, 6000, 6000)),))
         with tempfile.TemporaryDirectory() as tmp, bridge(Path(tmp), self.desktop, self.job):
             sock = Path(tmp) / "desktop.sock"
             self.desktop.screenshot()
-            with self.assertRaisesRegex(PermissionError, "sensitive action"):
-                forward(sock, "desktop_pointer", [], {"x": 700, "y": 470, "action": "left"})
+            for action in ("left", "click"):
+                self.job.pause.clear()
+                with self.assertRaisesRegex(PermissionError, "sensitive action"):
+                    forward(sock, "desktop_pointer", [], {"x": 700, "y": 470, "action": action})
             self.assertTrue(self.job.pause.is_set())
             self.assertFalse(self.desktop.events)
 

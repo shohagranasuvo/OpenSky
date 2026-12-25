@@ -83,6 +83,44 @@ class Tests(unittest.TestCase):
         self.assertAlmostEqual(x, 1280.8)
         self.assertAlmostEqual(y, 848.8)
 
+    def test_scaled_desktop_full_extent_and_drag(self):
+        s = self.session
+        s.logical, s.native, s.view = (1536, 960), (2560, 1600), (1600, 1000)
+        position = [None, None]
+        with patch.object(s, "delay"):
+            for x, y in ((50, 80), (790, 529), (1510, 75), (80, 920), (1599, 999)):
+                s.events.clear()
+                s.pointer(x, y, "left")
+                for method, args in s.events:
+                    if method == "NotifyPointerMotionAbsolute":
+                        self.assertTrue(0 <= args[1] < 1536 and 0 <= args[2] < 960)
+                        position[:] = [args[1] * .6, args[2] * .6]
+                    elif method == "NotifyPointerMotion":
+                        position[0] += args[0]
+                        position[1] += args[1]
+                    elif method == "NotifyPointerButton" and args[1]:
+                        self.assertAlmostEqual(position[0], (x + .5)*.96)
+                        self.assertAlmostEqual(position[1], (y + .5)*.96)
+            s.events.clear()
+            s.pointer(1550, 880, "drag", 1250, 900)
+            down = s.events.index(("NotifyPointerButton", (272, 1)))
+            moves = s.events[down+1:-1]
+            self.assertGreaterEqual(len(moves), 10)
+            self.assertTrue(all(name == "NotifyPointerMotion" for name, args in moves))
+            self.assertAlmostEqual(sum(args[0] for name,args in moves), -300*.96)
+            self.assertEqual(s.events[-1], ("NotifyPointerButton", (272, 0)))
+
+    def test_unicode_composition_and_chords(self):
+        s = self.session
+        with patch.object(s, "delay"):
+            s.type_text("ব")
+        downs = [args[0] for name, args in s.events if args[1] == 1]
+        self.assertEqual(downs, [65507, 65505, ord("U"), ord("9"), ord("a"), ord("c"), 32])
+        self.assertEqual(key_symbols("A", ["ctrl"]), key_symbols("a", ["ctrl"]))
+        self.assertEqual(key_symbols("u", ["ctrl", "shift"])[-1], ord("U"))
+        with self.assertRaises(ValueError):
+            server.desktop_type("ব"*81)
+
     def test_preview_and_bounds(self):
         data, size = self.session.screenshot()
         self.assertEqual(Image.open(io.BytesIO(data)).size, size)

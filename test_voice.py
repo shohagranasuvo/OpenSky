@@ -147,8 +147,21 @@ class Commands(unittest.TestCase):
     def test_shortcuts_and_scroll(self):
         self.say("next tab", "scroll down")
         self.assertEqual(self.session.calls[2][0], "keys")
-        self.assertEqual(self.session.calls[-1], ("PointerAxisDiscrete", "ui", 0, 4))
+        self.assertEqual(self.session.calls[-1], ("keys", [65366]))
         self.assertEqual(self.session.calls.count("frame"), 2)
+        self.say("again")
+        self.assertEqual(self.session.calls[-1], ("keys", [65366]))
+        self.say("a little more")
+        self.assertEqual(self.session.calls[-1], ("PointerAxisDiscrete", "ui", 0, 2))
+
+    def test_scroll_is_an_exact_command(self):
+        for text in ("Scroll down.", "Please scroll the page down", "Sky, page down",
+                     "নিচে স্ক্রল করো।", "Scroll down one page, please"):
+            self.assertEqual(voice.scroll_command(text), "scroll down")
+        for text in ("Never scroll down", "scroll down and click", "scroll down twice",
+                     "scroll up in another window", "I said page up", "go down"):
+            self.assertIsNone(voice.scroll_command(text))
+        self.assertEqual(voice.scroll_command("Scroll this page up."), "scroll up")
 
     def test_stopped_or_paused_rejects_input(self):
         self.run_voice.handle("sky pause", .1)
@@ -207,7 +220,7 @@ class Commands(unittest.TestCase):
         with patch.object(voice, "listen", source):
             self.run_voice.run()
         self.assertEqual(self.session.calls, ["approved", "armed", "mic", "frame", "check",
-                                               ("PointerAxisDiscrete", "ui", 0, -4),
+                                               ("keys", [65365]),
                                                "mic closed", "released"])
 
     @patch.object(voice, "Decoder")
