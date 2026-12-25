@@ -37,6 +37,9 @@ def clean(text):
 
 
 def states(element):
+    """None for a missing element: browsers and others report children that no longer exist."""
+    if element is None:
+        return None
     try:
         return element.get_state_set()
     except GLib.Error:
@@ -108,6 +111,8 @@ def snapshot(budget=0.4):
         rows, queue = [], [window] if window else []
         while queue and len(rows) < MAX and time.monotonic() < deadline:
             element = queue.pop(0)
+            if element is None:
+                continue
             try:
                 role = element.get_role_name()
                 state = states(element)
@@ -165,6 +170,10 @@ def focus(budget=0.25):
         return None
     if window is None:
         return None
+    try:
+        dialog = clean(window.get_name()) if window.get_role_name() in ("dialog", "alert", "file chooser") else None
+    except GLib.Error:
+        dialog = None
     queue = [window]
     seen = 0
     while queue and time.monotonic() < deadline and seen < 1500:
@@ -182,8 +191,8 @@ def focus(budget=0.25):
                     name, parent, hops = clean(parent.get_name()), parent.get_parent(), hops + 1
                 report = {"role": focus_role(role, state.contains(Atspi.StateType.MULTI_LINE), name),
                           "title": name}
-                if window.get_role_name() in ("dialog", "alert", "file chooser"):
-                    report["context"] = clean(window.get_name())
+                if dialog is not None:
+                    report["context"] = dialog
                 return report
             count = element.get_child_count()
             queue.extend(element.get_child_at_index(i) for i in range(min(count, 200)))

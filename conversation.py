@@ -1,6 +1,15 @@
 """Short-lived context for one OpenSky window. Owned by the GTK thread."""
 import json
+import re
 import time
+
+RESUME = re.compile(r"(?:please )?(?:continue|resume|carry on|keep going|go on)"
+                    r"(?: with)?(?: (?:the|your|my|that|this|last|previous))*(?: (?:work|task|it))?(?: please)?")
+
+
+def wants_resume(text):
+    """"Continue", "resume the task", "keep going": carry on with the last unfinished task."""
+    return bool(RESUME.fullmatch(" ".join(text.lower().strip(" .!?…").split())))
 
 
 class Conversation:
@@ -41,6 +50,10 @@ class Conversation:
             self.rows.append((time.monotonic(), row))
             limit = 12 if self.continuous else 6
             del self.rows[:-limit]
+
+    def requests(self, scope):
+        """The user's own recent requests, oldest first. Never results or screen text."""
+        return [row["request"] for _, row in self.rows] if self._select(scope) else []
 
     def hint(self, scope):
         if not self._select(scope) or not self.rows:

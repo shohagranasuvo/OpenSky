@@ -10,6 +10,7 @@ and runs each command line through the same portal input as classic Drive.
 Nothing here saves screen contents. API keys come from the login keyring and go only to the
 brain process environment.
 """
+import atexit
 import hashlib
 import hmac
 import io
@@ -169,6 +170,39 @@ def _save_history(data):
     os.replace(out.name, folder / "fast-history.json")
 
 
+KEY_NAMES = {"return": "Enter", "enter": "Enter", "escape": "Esc", "space": "Space", "cmd": "Super"}
+
+
+def step_text(line):
+    """One planner line in plain words for the Now card. Typed text only as its length."""
+    try:
+        words = tokens(line)
+    except LineError:
+        words = []
+    verb = words[0].lower() if words else ""
+    rest = words[1:]
+    if verb in ("click", "double"):
+        return "Double-clicked" if verb == "double" or "x2" in rest else \
+            "Right-clicked" if "right" in rest else "Clicked"
+    if verb == "type":
+        count = len(" ".join(rest))
+        shown = re.search(r"\((\d+) characters?\)", line)
+        count = int(shown[1]) if shown else count
+        return f"Typed {count} character" + ("" if count == 1 else "s")
+    if verb == "press" and rest:
+        return "Pressed " + "+".join(KEY_NAMES.get(k.lower(), k[:1].upper() + k[1:]) for k in "+".join(rest).split("+") if k)
+    if verb == "open" and rest:
+        return "Opened " + " ".join(rest)[:40]
+    if verb == "scroll":
+        try:
+            return "Scrolled " + ("up" if float(rest[3]) < 0 else "down" if float(rest[3]) > 0 else "sideways")
+        except (IndexError, ValueError):
+            return "Scrolled"
+    return {"drag": "Dragged", "move": "Moved the pointer", "wait": "Waited", "hold": "Held a key",
+            "release": "Released", "inspect": "Looked closer"}.get(
+                verb, "Showed it on screen" if verb in DRAW_WORDS else "Worked on it")
+
+
 def public_line(line):
     """A command line as history keeps it: typed text is replaced by its length."""
     line = str(line)[:120]
@@ -276,6 +310,28 @@ class Brain:
     def available(self):
         return (self.engine / "AppRun").is_file()
 
+    def reap(self):
+        """End planners left by an OpenSky that crashed or was killed. Only this user's, only
+        ones using this runs folder, and only when their OpenSky is gone (adopted by init)."""
+        runs = str(permissions.root() / "fast-drive-runs")
+        ended = 0
+        for folder in Path("/proc").iterdir():
+            if not folder.name.isdigit():
+                continue
+            with suppress(OSError, ValueError, IndexError, StopIteration):
+                if folder.stat().st_uid != os.getuid():
+                    continue
+                words = (folder / "cmdline").read_bytes().decode(errors="replace").split("\0")
+                if not any("freefall-brain" in w for w in words) or words[words.index("--runs-dir") + 1] != runs:
+                    continue
+                parent = next(int(line.split()[1]) for line in (folder / "status").read_text().splitlines()
+                              if line.startswith("PPid:"))
+                if parent == 1 or Path(f"/proc/{parent}/comm").read_text().strip() == "systemd":
+                    pid = int(folder.name)     # the planner leads its own group (Codex runs inside it)
+                    os.killpg(pid, 15) if os.getpgid(pid) == pid else os.kill(pid, 15)
+                    ended += 1
+        return ended
+
     def ensure(self, provider, cancel=None):
         if self.keys is None:
             self.keys = saved_keys()
@@ -295,6 +351,10 @@ class Brain:
             # Keys only from the keyring, never inherited by accident. HOME stays real so
             # Codex finds its own sign-in; Freefall never reads Codex credentials itself.
             env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
+            if home := os.environ.get("OPENSKY_BRAIN_HOME"):
+                # Tests: Freefall allows one acting agent per home folder. A benchmark must
+                # not block, or be blocked by, the user's own running OpenSky.
+                env["HOME"] = home
             env.update(keys, FREEFALL_OWNER_TOKEN=token, FREEFALL_OWNER_BRAIN=url, PYTHONUNBUFFERED="1",
                        FREEFALL_DATA_DIR=str(notes_dir()))
             if provider.startswith("chatgpt:") and not env.get("FREEFALL_CODEX_BIN") and (codex := codex_binary()):
@@ -373,11 +433,13 @@ class Brain:
 
 
 BRAIN = Brain()
+atexit.register(BRAIN.close)          # a normal exit never leaves a planner behind
 
 
 def warm(provider):
     """Start the brain in the background when OpenSky opens. A failure shows on the first task."""
     with suppress(Exception):
+        BRAIN.reap()
         BRAIN.ensure(provider)
 
 
@@ -694,7 +756,29 @@ def focus_reader():
         import elements
     except (ImportError, ValueError):
         return None
-    return elements.focus
+
+    def read():
+        # Accessibility trees belong to other apps and can be broken in any way. The focus
+        # report is an extra hint for the planner: a bad tree must never end the task.
+        try:
+            return elements.focus()
+        except Exception:
+            return None
+    return read
+
+
+def request_text(task, resuming=False, earlier=()):
+    """What the planner is asked. Only the user's own words are added: a request here carries
+    the user's authority, so planner replies and screen text never go in."""
+    if resuming:
+        return (f"{task}\n(This continues a task that was interrupted. Some of it may already be done: "
+                "look at the screen and carry on from there. Do not repeat finished steps.)")
+    earlier = [" ".join(text.split())[:300] for text in earlier if text.strip()][-3:]
+    if not earlier:
+        return task
+    asked = "; ".join(f"“{text}”" for text in earlier)
+    return (f"{task}\n(Only to understand words like “it”, “there” or “my profile”: before this I asked "
+            f"{asked}. Do not do those again unless this request says so.)")
 
 
 class FastJob(Job):
@@ -704,6 +788,7 @@ class FastJob(Job):
     def __init__(self, task, emit, history=(), mode="drive"):
         super().__init__(task, emit, history)
         self.brain = BRAIN
+        self.earlier = ()             # the user's previous requests, for "it" and "there"
         self.mode = mode if mode in ("drive", "guide") else "drive"
         self.answers, self.approvals = {}, {}
         self.pending_confirm = None
@@ -722,6 +807,8 @@ class FastJob(Job):
         self.clocks = {}              # cmd_id -> Freefall's six clocks (ms)
         self.cmd_index = {}           # cmd_id -> index in self.lines
         self.prompts = 0
+        self.line_seconds = {}        # index in lines -> what each line took, including the planner's thinking
+        self.line_mark = None
 
     def now(self):
         return time.monotonic() - self.t0
@@ -776,6 +863,9 @@ class FastJob(Job):
         finally:
             if session is not None:
                 session.active_job = None
+                used = getattr(session.guard, "reason", "")
+                if self.pause.is_set() and isinstance(used, str) and used:
+                    self.pause_reason = f"You {used}, so I paused."
                 keep = (not session.expired() and not self.cancel.is_set()
                         and (self.pause.is_set() or (self.completed and not self.error)))
                 if keep:
@@ -788,13 +878,16 @@ class FastJob(Job):
         if self.cancel.is_set():
             self.emit("stopped", "Task stopped. Completed actions were not undone.")
         elif self.pause.is_set():
-            reason = self.pause_reason if "OpenSky has focus" in self.pause_reason else ""
-            self.emit("paused", (reason + " " if reason else "") +
-                      "You have control. Resume to continue from the current screen.")
+            self.emit("paused", self.pause_words())
         elif self.error:
             self.emit("failed", self.error)
         else:
             self.emit("finished", self.result or "Done.")
+
+    def pause_words(self):
+        reason = self.pause_reason if self.pause_reason.startswith("You ") or \
+            "OpenSky has focus" in self.pause_reason else "Paused."
+        return reason + " Continue picks up from the current screen."
 
     def remember(self):
         """One history entry: the request, outcome, timings and the lines run (typed text
@@ -805,7 +898,7 @@ class FastJob(Job):
         outcome = ("stopped" if self.cancel.is_set() else "paused" if self.pause.is_set()
                    else "failed" if self.error else "finished")
         entry = {"at": round(time.time()), "task": self.task[:2000], "mode": self.mode, "outcome": outcome,
-                 "result": (self.error or self.result or "")[:300],
+                 "result": (self.pause_words() if outcome == "paused" else self.error or self.result or "")[:300],
                  "seconds": round(time.monotonic() - self.t0, 1) if getattr(self, "t0", None) else 0,
                  "target": (self.target or {}).get("app", "") if getattr(self, "target", None) else "",
                  "timings": dict(self.timings),
@@ -878,7 +971,7 @@ class FastJob(Job):
                                        name="opensky-focus")
             watcher.start()
             asked = time.monotonic()
-            self.send("input.text.append", text=self.task)
+            self.send("input.text.append", text=request_text(self.task, self.resuming, self.earlier))
             try:
                 self.listen(ws, executor, asked)
             finally:
@@ -1037,6 +1130,7 @@ class FastJob(Job):
             if spec is not None:
                 self.emit("draw", spec)
                 self.lines[-1][1] = "drawn"
+                self.time_line(asked)
                 results.append({"cmd_id": cmd["cmd_id"], "ok": True, "at": self.now()})
                 continue
             self.emit("action", ("started", "freefall_" + verb, {}))
@@ -1066,16 +1160,23 @@ class FastJob(Job):
                 results.append({"cmd_id": cmd["cmd_id"], "ok": False, "at": self.now(),
                                 "error": str(exc)[:200] or "failed"})
                 self.lines[-1][1] = "failed: " + str(exc)[:80]
+                self.time_line(asked)
                 self.emit("action", ("failed", "freefall_" + verb, {}))
             else:
                 self.focus_misses = 0
                 self.lines[-1][1] = "ok"
+                self.time_line(asked)
                 self.last_cmd = cmd["cmd_id"]
                 results.append({"cmd_id": cmd["cmd_id"], "ok": True, "at": self.now()})
                 self.emit("action", ("completed", "freefall_" + verb, {}))
             self.last_activity = time.monotonic()
         self.send("computer.command.results", results=results)
         return False
+
+    def time_line(self, asked):
+        now = time.monotonic()
+        self.line_seconds[len(self.lines) - 1] = round(now - (self.line_mark or asked), 1)
+        self.line_mark = now
 
     def confirm(self, data):
         """The brain asks before sending, deleting, paying or a password. Never approve by timeout."""

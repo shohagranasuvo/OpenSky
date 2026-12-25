@@ -120,7 +120,7 @@ The last four modes use the optional [Freefall Linux release v0.3.1](https://git
 
 | Watch progress | Take over |
 | --- | --- |
-| ![A running task with elapsed time and Stop and Pause buttons](docs/images/running.png) | ![A paused task with a Resume button](docs/images/paused.png) |
+| ![A running task with timed steps and a Stop button](docs/images/running.png) | ![A paused task with a Continue button](docs/images/paused.png) |
 
 These screenshots use example tasks and simulated screen access. They show the interface, not a completed Chess.com match.
 
@@ -166,7 +166,8 @@ Set `OPENSKY_OVERLAY=off` to turn the overlay off, or `OPENSKY_OVERLAY=window` t
 
 ## Pause, stop or change your mind
 
-- **Pause** or move the mouse during a Drive task to take over. OpenSky ends that run. **Resume** checks the current screen and sends the previous request and recent progress so Codex can check what already happened.
+- **Move the pointer, click, scroll or press a key** during a Drive task to take over. OpenSky pauses and says what it noticed. A finger resting on the touchpad or a nudged mouse does not count. Press **Continue**, or type or say **continue**, to carry on from the current screen.
+- To tell a nudge from a takeover, OpenSky looks at the kind of input and how far the pointer moved. It never stores, logs or sends which key you pressed.
 - **Stop** cancels the current run. It cannot undo actions already taken.
 - **Change by text** in Drive. Pause, type in **Type a different task…** and press Enter or choose **Change task**. The old task stays stopped and the microphone stays off. In Guide, Dry Run and Background, use **Stop** before submitting another request.
 - With **Quick voice** or **English commands**, ask for another site while listening. A new launch leaves existing tabs and playback alone. An explicitly named browser takes precedence.

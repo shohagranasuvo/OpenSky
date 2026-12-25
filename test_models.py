@@ -381,6 +381,70 @@ class SettingsPages(unittest.TestCase):
             self.assertFalse(sw.codex_status()[0])
 
 
+class ChatGPTSignIn(unittest.TestCase):
+    """`codex login` signs out first and cancels an earlier one: three clicks lost the account."""
+    def run_clicks(self, clicks, signed_in=False):
+        import tempfile, time
+        from pathlib import Path
+        from unittest.mock import patch
+        import settings_window as sw
+        with tempfile.TemporaryDirectory() as folder:
+            fake, log = Path(folder) / "codex", Path(folder) / "log"
+            done = Path(folder) / "signed-in"
+            if signed_in:
+                done.touch()
+            fake.write_text(f"""#!/bin/sh
+if [ "$2" = status ]; then [ -e {done} ] && exit 0; echo "Not logged in"; exit 1; fi
+echo login >> {log}; rm -f {done}; sleep .5; touch {done}
+""")
+            fake.chmod(0o755)
+            states = []
+            with patch.object(sw.fastdrive, "codex_binary", return_value=str(fake)), \
+                    patch.object(sw.fastdrive.BRAIN, "close"), \
+                    patch.object(sw, "later", lambda function, *args: function(*args)), \
+                    patch.object(sw.SignIn, "listeners", [lambda state, words: states.append(state)]), \
+                    patch.object(sw.SignIn, "process", None):
+                for _ in range(clicks):
+                    sw.SignIn.start()
+                    time.sleep(.01)          # faster than any person
+                deadline = time.monotonic() + 5
+                while (not states or states[-1] != "in") and time.monotonic() < deadline:
+                    time.sleep(.05)
+            return states, log.read_text().split() if log.exists() else [], done.exists()
+
+    def test_repeated_clicks_start_one_sign_in(self):
+        states, logins, signed_in = self.run_clicks(3)
+        self.assertEqual(logins, ["login"])
+        self.assertTrue(signed_in)
+        self.assertEqual(states[-1], "in")
+
+    def test_already_signed_in_is_never_signed_out(self):
+        states, logins, signed_in = self.run_clicks(2, signed_in=True)
+        self.assertEqual(logins, [])
+        self.assertTrue(signed_in)
+
+
+class OverlayVersions(unittest.TestCase):
+    def test_an_older_installed_overlay_never_crashes_settings(self):
+        """GLib aborts the app when a key is missing from the schema, so an old one is skipped."""
+        import shutil, subprocess, tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import settings_window as sw
+        ours = Path(sw.__file__).with_name("overlay") / "gnome" / sw.EXTENSION
+        with tempfile.TemporaryDirectory() as data, patch.object(sw.GLib, "get_user_data_dir", return_value=data), \
+                patch.object(sw.shutil, "which", return_value="/usr/bin/gnome-shell"):
+            self.assertEqual(sw.overlay_state(), "missing")
+            shutil.copytree(ours, sw.overlay_folder())
+            self.assertEqual(sw.overlay_state(), "current")
+            schema = next((sw.overlay_folder() / "schemas").glob("*.xml"))
+            schema.write_text(schema.read_text().replace("hold-to-talk", "old-name"))
+            subprocess.run(["glib-compile-schemas", str(schema.parent)], check=True)
+            (sw.overlay_folder() / "extension.js").write_text("// older")
+            self.assertEqual(sw.overlay_state(), "old")
+            self.assertEqual(sw.overlay_settings().get_strv("hold-to-talk"), ["<Super><Alt>space"])
+
+
 class MicrophoneChoice(unittest.TestCase):
     """The microphone picker on the main screen: saved, restored, used everywhere."""
     def test_choice_is_saved_and_restored_after_restart(self):
@@ -453,6 +517,45 @@ class QuitAll(unittest.TestCase):
         source = Path(__file__).with_name("topbar.py").read_text()
         self.assertIn('send("quit")', source)
         self.assertIn('event.strip() == "quit"', source)
+
+
+class DeliberateTakeover(unittest.TestCase):
+    """Real evdev records. Only a person acting on purpose pauses a task."""
+    def setUp(self):
+        import interrupt
+        self.i = interrupt
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        self.addCleanup(os.close, w)
+        self.hand = interrupt.Hand(r)
+        self.hand.limits = {0: 150, 1: 150}      # 30 units per mm
+        self.now = self.hand.since
+
+    def feed(self, *events, after=0.01):
+        self.now += after
+        return self.hand.judge(b"".join(self.i.EVENT.pack(0, 0, *event) for event in events), self.now)
+
+    def test_not_a_takeover(self):
+        self.assertEqual(self.feed((17, 1, 1), (4, 4, 30), (0, 0, 0)), "")      # lights, scan code
+        self.assertEqual(self.feed((1, 28, 0)), "")                              # Enter released
+        self.assertEqual(self.feed((2, 0, 1), (2, 1, -2)), "")                   # a mouse jitters
+        self.assertEqual(self.feed((1, 0x14a, 1), (1, 0x145, 1), (3, 0, 900), (3, 1, 400)), "")
+        for step in range(40):                                                   # a finger rests, drifting
+            self.assertEqual(self.feed((3, 0, 900 + step * 3), (3, 1, 400), after=.1), "")
+        self.assertEqual(self.feed((1, 0x14a, 0)), "")
+
+    def test_a_takeover(self):
+        for events, words in ((((1, 30, 1),), "pressed a key"), (((1, 0x110, 1),), "clicked"),
+                              (((2, 8, -1),), "scrolled"), (((2, 0, 20), (2, 1, 9)), "moved the pointer"),
+                              (((3, 0, 900), (3, 0, 1100)), "moved the pointer"),
+                              (((0, 3, 0),), "used the mouse or keyboard")):
+            self.setUp()
+            self.assertEqual(self.feed(*events), words)
+        self.setUp()
+        self.feed((1, 0x14a, 1))
+        self.assertEqual(self.feed((1, 0x14a, 0), after=.1), "tapped the touchpad")
+        self.assertEqual(self.hand.judge(b"x", self.now), "used the mouse or keyboard")
+        self.assertEqual(self.hand.judge(b"", self.now), "used the mouse or keyboard")
 
 
 class LateTakeover(unittest.TestCase):

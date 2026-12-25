@@ -54,9 +54,44 @@ def later(function, *args):
 
 # ---------------------------------------------------------------- overlay shortcuts
 
+def overlay_folder():
+    return Path(GLib.get_user_data_dir()) / "gnome-shell/extensions" / EXTENSION
+
+
+def overlay_state():
+    """"current", "old" (updated OpenSky, older overlay installed), "missing", or "" when this
+    desktop has no GNOME Shell to install it into."""
+    if not shutil.which("gnome-shell"):
+        return ""
+    ours, installed = Path(__file__).with_name("overlay") / "gnome" / EXTENSION, overlay_folder()
+    if not (installed / "extension.js").is_file():
+        return "missing"
+    for name in ("extension.js", "stylesheet.css"):
+        try:
+            if (ours / name).read_bytes() != (installed / name).read_bytes():
+                return "old"
+        except OSError:
+            return "old"
+    return "current"
+
+
+def install_overlay():
+    """Copy the overlay into GNOME Shell's folder. "" when done, else the problem in words."""
+    try:
+        done = subprocess.run([str(Path(__file__).with_name("overlay") / "install-extension.sh")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"Could not update the overlay: {exc}"
+    if done.returncode:
+        return "Could not update the overlay: " + ((done.stderr or done.stdout).strip().splitlines() or ["unknown error"])[-1][:200]
+    return ""
+
+
 def overlay_settings():
     """The overlay extension's settings, from the installed copy or the one in this folder
-    (same schema and path, so both edit the same values)."""
+    (same schema and path, so both edit the same values). An installed overlay older than
+    OpenSky lacks newer keys, and reading a missing key makes GLib abort the whole app: such
+    a schema is skipped."""
     folders = (Path(GLib.get_user_data_dir()) / "gnome-shell/extensions" / EXTENSION / "schemas",
                Path(__file__).with_name("overlay") / "gnome" / EXTENSION / "schemas")
     for folder in folders:
@@ -68,7 +103,7 @@ def overlay_settings():
         except GLib.Error:
             continue
         schema = source.lookup(SCHEMA, False)
-        if schema:
+        if schema and all(schema.has_key(key) for key, _ in SHORTCUTS):
             return Gio.Settings.new_full(schema, None, None)
     return None
 
@@ -114,18 +149,116 @@ def codex_status(timeout=8):
     words = (done.stdout or done.stderr).strip().splitlines()
     if done.returncode == 0:
         return True, "Signed in to ChatGPT through Codex."
-    return False, (words[-1][:160] if words else "Not signed in.")
+    if not words or "not logged in" in words[-1].lower():
+        return False, "ChatGPT is signed out."
+    return False, words[-1][:160]
 
 
-def codex_sign_in():
-    """Start Codex's own browser sign-in. Returns the process, or None."""
-    codex = fastdrive.codex_binary()
-    if not codex:
-        return None
-    with suppress(OSError):
-        return subprocess.Popen([codex, "login"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, start_new_session=True)
-    return None
+class SignIn:
+    """One ChatGPT sign-in at a time, shared by every window.
+
+    `codex login` signs the user out before it opens the browser, and a second one cancels the
+    first. Starting one per click left three browser pages that Codex rejected and a user who
+    was signed out. So: never while signed in, never twice, and the state is always shown."""
+    LIMIT = 300
+    process = None
+    starting = False
+    listeners = []
+    state = ("checking", "Checking ChatGPT sign-in…")
+
+    @classmethod
+    def publish(cls, state, words):
+        cls.state = (state, words)
+        for listener in list(cls.listeners):
+            listener(state, words)
+
+    @classmethod
+    def check(cls):
+        """Look up the sign-in without changing it."""
+        def work():
+            signed_in, words = codex_status()
+            if not cls.running():
+                later(cls.publish, "in" if signed_in else "out", words)
+        threading.Thread(target=work, daemon=True).start()
+
+    @classmethod
+    def running(cls):
+        return cls.starting or (cls.process is not None and cls.process.poll() is None)
+
+    @classmethod
+    def start(cls):
+        """Begin a sign-in unless one is open or the user already is signed in."""
+        if cls.running():
+            return
+        codex = fastdrive.codex_binary()
+        if not codex:
+            cls.publish("missing", "Codex is not installed. Use an API key instead.")
+            return
+        cls.starting = True
+        cls.publish("waiting", "Opening your browser…")
+
+        def work():
+            signed_in, words = codex_status()
+            if signed_in:
+                cls.starting = False
+                later(cls.publish, "in", words)
+                return
+            try:
+                cls.process = process = subprocess.Popen(
+                    [codex, "login"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, start_new_session=True)
+            except OSError as exc:
+                cls.starting = False
+                later(cls.publish, "out", f"Sign-in could not start: {exc}")
+                return
+            cls.starting = False
+            later(cls.publish, "waiting", "Finish signing in on the page that just opened in your browser.")
+            try:
+                process.wait(timeout=cls.LIMIT)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                process.wait()
+            if cls.process is not process:
+                return                       # cancelled: cancel() already said so
+            cls.process = None
+            signed_in, words = codex_status()
+            if signed_in and fastdrive.BRAIN.status()["provider"].startswith("chatgpt"):
+                fastdrive.BRAIN.close()      # the next task starts a planner that is signed in
+            later(cls.publish, "in" if signed_in else "out",
+                  words if signed_in else "Sign-in did not finish. Try again, and use only the newest browser page.")
+        threading.Thread(target=work, daemon=True).start()
+
+    @classmethod
+    def cancel(cls):
+        process, cls.process = cls.process, None
+        if process and process.poll() is None:
+            process.terminate()
+        cls.publish("out", "Sign-in cancelled.")
+
+
+class SignInRow(Gtk.Box):
+    """The state in words and the one button that makes sense for it."""
+    def __init__(self):
+        super().__init__(spacing=8)
+        self.words = text("", "dim-label")
+        self.words.set_hexpand(True)
+        self.words.set_max_width_chars(28)
+        self.append(self.words)
+        self.button = Gtk.Button(valign=Gtk.Align.CENTER)
+        self.button.connect("clicked", lambda *_: SignIn.cancel() if SignIn.state[0] == "waiting" else SignIn.start())
+        self.append(self.button)
+        self.connect("map", lambda *_: SignIn.listeners.append(self.show) or self.show(*SignIn.state))
+        self.connect("unmap", lambda *_: SignIn.listeners.remove(self.show) if self.show in SignIn.listeners else None)
+        self.show(*SignIn.state)
+
+    def show(self, state, words):
+        self.words.set_text(words)
+        # A second quick click must not land on Cancel: offer it only once the page had time to open.
+        self.button.set_visible(state == "out")
+        if state == "waiting":
+            GLib.timeout_add_seconds(6, lambda: self.button.set_visible(SignIn.state[0] in ("out", "waiting")) or False)
+        self.button.set_label("Cancel" if state == "waiting" else "Sign in to ChatGPT")
+        (self.button.add_css_class if state == "out" else self.button.remove_css_class)("suggested-action")
 
 
 class PlannerPicker:
@@ -149,9 +282,10 @@ class PlannerPicker:
                 matched = True
             self.buttons.append(radio)
             self.box.append(radio)
-            note = text(choice["note"], "dim-label")
-            note.set_margin_start(28)
-            self.box.append(note)
+            if not choice["note"].startswith("Not measured"):
+                note = text(choice["note"], "dim-label")
+                note.set_margin_start(28)
+                self.box.append(note)
         self.other = Gtk.CheckButton(label="Another model")
         self.other.set_group(group)
         self.box.append(self.other)
@@ -188,6 +322,8 @@ class Settings:
         self.panel = panel
         self.window = Gtk.Window(title="OpenSky settings", transient_for=panel.window,
                                  default_width=760, default_height=600)
+        self.window.add_css_class("sky")
+        self.hosted = []
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, hexpand=True, vexpand=True)
         sidebar = Gtk.StackSidebar(stack=self.stack)
         sidebar.set_size_request(170, -1)
@@ -220,9 +356,19 @@ class Settings:
         if self.timer:
             GLib.source_remove(self.timer)
             self.timer = 0
+        for box, widget in self.hosted:   # the panel keeps its pickers for next time
+            box.remove(widget)
+        self.hosted = []
         if getattr(self.panel, "settings_window", None) is self:
             self.panel.settings_window = None
         return False
+
+    def host(self, page, name):
+        """Show one of the panel's own controls here, so there is one of each."""
+        widget = getattr(self.panel, name, None)
+        if isinstance(widget, Gtk.Widget) and widget.get_parent() is None:
+            page.append(widget)
+            self.hosted.append((page, widget))
 
     def busy(self):
         panel = self.panel
@@ -245,14 +391,10 @@ class Settings:
                          "from console.anthropic.com."))
         self.planner = PlannerPicker(fastdrive.BRAIN.engine)
         page.append(self.planner.box)
-        self.codex_line = text("Checking ChatGPT sign-in…", "dim-label")
-        sign = action("Sign in to ChatGPT", self.sign_in)
-        row = Gtk.Box(spacing=8)
-        row.append(self.codex_line)
-        row.append(sign)
-        self.codex_line.set_hexpand(True)
-        page.append(row)
-        threading.Thread(target=lambda: later(self.show_codex, *codex_status()), daemon=True).start()
+        page.append(text("Model used on the ChatGPT plan", "heading"))
+        self.host(page, "drive_choice")
+        page.append(SignInRow())
+        SignIn.check()
 
         page.append(text("API keys", "heading"))
         page.append(text("Stored in your login keyring. Only the local planner process receives them."))
@@ -275,25 +417,6 @@ class Settings:
         actions.append(action("Save", self.save_models, "suggested-action"))
         page.append(actions)
         threading.Thread(target=self.show_saved_keys, daemon=True).start()
-
-    def show_codex(self, signed_in, words):
-        self.codex_line.set_text(words)
-
-    def sign_in(self):
-        if not codex_sign_in():
-            self.codex_line.set_text("Codex is not installed. Use an API key instead.")
-            return
-        self.codex_line.set_text("Finish signing in in your browser…")
-
-        def wait():
-            for _ in range(60):
-                time.sleep(3)
-                signed_in, words = codex_status()
-                if signed_in:
-                    later(self.show_codex, signed_in, words)
-                    return
-            later(self.show_codex, False, "Not signed in yet. Try again.")
-        threading.Thread(target=wait, daemon=True).start()
 
     def show_saved_keys(self):
         found = fastdrive.saved_keys(timeout=5)
@@ -341,6 +464,12 @@ class Settings:
 
     # ---- Voice -------------------------------------------------------------------------
     def voice(self, page):
+        page.append(text("Listening", "heading"))
+        page.append(text("The model that turns your speech into text, and the language you speak. "
+                         "On-device models keep your voice on this computer."))
+        self.host(page, "voice_choice")
+        self.host(page, "voice_status")
+        self.host(page, "automic")
         page.append(text("Spoken replies", "heading"))
         row = Gtk.Box(spacing=12)
         row.append(text("Speak OpenSky's answers aloud", wrap=False))
@@ -354,13 +483,19 @@ class Settings:
                          "online for it. Off by default. Hands-free listening stays quiet so OpenSky "
                          "never hears itself." if speech_out.available() else
                          "Install speech-dispatcher (sudo apt install speech-dispatcher) to hear replies."))
-        page.append(action("Test voice", lambda: speech_out.say("This is how OpenSky answers you.")))
+        test = action("Test voice", lambda: speech_out.say("This is how OpenSky answers you."))
+        test.set_halign(Gtk.Align.START)
+        page.append(test)
         page.append(text("Talking to OpenSky", "heading"))
         talk = overlay_settings()
         hold = shortcut_label((talk.get_strv("hold-to-talk") or [""])[0]) if talk else "Super+Alt+Space"
-        page.append(text(f"Hold {hold} in any app, speak, and let go to send. Speech goes to the voice "
-                         "model chosen in the main window: an on-device model keeps your voice on this "
-                         "computer; an online model sends the clip to OpenAI."))
+        page.append(text(f"Hold {hold} in any app, speak, and let go to send. Or click the microphone in the "
+                         "ask field, speak, and click it again."))
+        if hasattr(self.panel, "voice_setup"):
+            offline = action("Offline voice commands…", lambda: (self.window.close(), self.panel.voice_setup(),
+                                                                 self.panel.window.present()))
+            offline.set_halign(Gtk.Align.START)
+            page.append(offline)
 
     def set_speak(self, switch, _param):
         try:
@@ -484,7 +619,10 @@ class Settings:
         self.task_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
         self.task_list.add_css_class("boxed-list")
         self.task_list.connect("row-selected", self.show_task)
-        page.append(self.task_list)
+        tasks = Gtk.ScrolledWindow(max_content_height=230, propagate_natural_height=True)
+        tasks.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        tasks.set_child(self.task_list)
+        page.append(tasks)
         self.task_detail = column(6)
         page.append(self.task_detail)
         buttons = Gtk.Box(spacing=8)
@@ -496,6 +634,12 @@ class Settings:
         page.append(buttons)
         self.history_info = text("")
         page.append(self.history_info)
+        memory = getattr(self.panel, "memory", None)
+        if memory is not None:
+            context = Gtk.CheckButton(label="Let follow-ups use my recent requests (“it”, “there”, “continue”)")
+            context.set_active(memory.enabled)
+            context.connect("toggled", lambda control: memory.enable(control.get_active()))
+            page.append(context)
         self.show_history()
 
     def show_history(self):
@@ -510,8 +654,10 @@ class Settings:
             self.routine_list.append(text("No routines yet. Pick a task below and save it.", "dim-label"))
         for routine in data["routines"]:
             row = Gtk.Box(spacing=8)
-            row.append(text(f"{routine['name']}  ·  {routine['task'][:70]}", wrap=False))
-            row.append(Gtk.Box(hexpand=True))
+            name = text(f"{routine['name']}  ·  {routine['task'][:70]}", wrap=False)
+            name.set_ellipsize(3)
+            name.set_hexpand(True)
+            row.append(name)
             row.append(action("Run", lambda r=routine: self.run(r["task"], r.get("mode", "drive"))))
             row.append(action("Delete", lambda r=routine: (fastdrive.delete_routine(r["name"]), self.show_history())))
             self.routine_list.append(row)
@@ -519,7 +665,9 @@ class Settings:
         for task in self.tasks:
             when = time.strftime("%d %b %H:%M", time.localtime(task.get("at", 0)))
             title = f"{when}   {task.get('outcome', '')}   {task.get('seconds', 0)} s   {task['task'][:60]}"
-            self.task_list.append(text(title, wrap=False))
+            row = text(title, wrap=False)
+            row.set_ellipsize(3)
+            self.task_list.append(row)
         if not self.tasks:
             self.task_list.append(text("No Fast Drive tasks yet.", "dim-label"))
 
@@ -681,6 +829,8 @@ class Settings:
         page.append(frame)
         self.brain_info = text("")
         buttons = Gtk.Box(spacing=8)
+        if hasattr(self.panel, "mode"):
+            buttons.append(action("Offline demo", lambda: (self.panel.mode.set_selected(4), self.window.close())))
         buttons.append(action("Restart planner", self.restart_brain, "suggested-action"))
         buttons.append(action("Copy output", self.copy_log))
         buttons.append(action("Open run logs", self.open_runs))
@@ -744,6 +894,7 @@ class Onboarding:
         self.panel = panel
         self.window = Gtk.Window(title="Set up OpenSky", transient_for=panel.window, modal=True,
                                  default_width=560, default_height=560)
+        self.window.add_css_class("sky")
         outer = column(14)
         for side in ("top", "bottom", "start", "end"):
             getattr(outer, f"set_margin_{side}")(24)
@@ -805,27 +956,10 @@ class Onboarding:
         self.key = Gtk.PasswordEntry(show_peek_icon=True)
         self.key.set_property("placeholder-text", "API key for the model above (not needed for the ChatGPT plan)")
         page.append(self.key)
-        self.model_info = text("Checking ChatGPT sign-in…", "dim-label")
+        page.append(SignInRow())
+        SignIn.check()
+        self.model_info = text("", "dim-label")
         page.append(self.model_info)
-        sign = action("Sign in to ChatGPT", self.sign_in)
-        sign.set_halign(Gtk.Align.START)
-        page.append(sign)
-        threading.Thread(target=lambda: later(self.model_info.set_text, codex_status()[1]), daemon=True).start()
-
-    def sign_in(self):
-        if not codex_sign_in():
-            self.model_info.set_text("Codex is not installed. Use an API key instead.")
-            return
-        self.model_info.set_text("Finish signing in in your browser…")
-
-        def wait():
-            for _ in range(60):
-                time.sleep(3)
-                signed_in, words = codex_status()
-                if signed_in:
-                    later(self.model_info.set_text, words)
-                    return
-        threading.Thread(target=wait, daemon=True).start()
 
     def save_model(self):
         spec, vendor, key = self.picker.spec(), self.picker.vendor(), self.key.get_text().strip()

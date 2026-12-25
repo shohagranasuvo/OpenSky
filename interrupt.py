@@ -1,7 +1,9 @@
 """Emergency stop and local manual takeover for an approved Ubuntu session."""
+import fcntl
 import os
 from pathlib import Path
 import select
+import struct
 import subprocess
 import threading
 import time
@@ -74,12 +76,81 @@ def inform(message):
         pass
 
 
+EVENT = struct.Struct("llHHi")        # struct input_event: time, type, code, value
+SYN, KEY, REL, ABS = 0, 1, 2, 3
+BTN_TOUCH = 0x14a
+TOOLS = range(0x140, 0x150)           # finger, palm, double-tap…: contact, not a decision
+BUTTONS = range(0x110, 0x118)
+MOVE_COUNTS = 25                      # mouse travel within WINDOW that counts as "I want control"
+MOVE_MM = 5                           # the same for a finger on a touchpad
+WINDOW = 1.0
+TAP = .25                             # a touch this short is a tap, which clicks
+
+
+class Hand:
+    """Decides whether one device's events are a person taking over.
+
+    Pressing a key or button, tapping, scrolling and moving the pointer on purpose are. A finger
+    resting on the touchpad, jitter, key releases and keyboard lights are not: treating those
+    as a takeover paused nearly every task on a laptop. Only the kind of event and the distance
+    are looked at. Which key was pressed is never kept, logged or passed on."""
+    def __init__(self, fd):
+        self.travel = 0
+        self.since = time.monotonic()
+        self.origin, self.touched = {}, None
+        self.limits = {}
+        for axis in (0, 1):
+            try:
+                raw = fcntl.ioctl(fd, 0x80184540 + axis, bytes(24))          # EVIOCGABS
+                _, low, high, _, _, per_mm = struct.unpack("6i", raw)
+                self.limits[axis] = per_mm * MOVE_MM if per_mm else max(1, (high - low) * .05)
+            except OSError:
+                pass
+        try:
+            props = fcntl.ioctl(fd, 0x80044509, bytes(4))                    # EVIOCGPROP
+            self.direct = bool(props[0] & 2)                                 # a touchscreen
+        except OSError:
+            self.direct = False
+
+    def judge(self, data, now):
+        """"" while nothing deliberate happened, else what did, in words."""
+        if not data or len(data) % EVENT.size:
+            return "used the mouse or keyboard"      # not understood: hand over control
+        if now - self.since > WINDOW:
+            self.travel, self.since, self.origin = 0, now, {}
+        for _, _, kind, code, value in EVENT.iter_unpack(data):
+            if kind == SYN and code == 3:            # events were lost, so there were many
+                return "used the mouse or keyboard"
+            if kind == KEY and code == BTN_TOUCH:
+                if value and self.direct:
+                    return "touched the screen"
+                if value:
+                    self.touched, self.origin = now, {}
+                elif self.touched is not None and now - self.touched < TAP:
+                    return "tapped the touchpad"
+                else:
+                    self.touched = None
+            elif kind == KEY and value == 1 and code not in TOOLS:
+                return "clicked" if code in BUTTONS else "pressed a key"
+            elif kind == REL and code in (0, 1):
+                self.travel += abs(value)
+                if self.travel >= MOVE_COUNTS:
+                    return "moved the pointer"
+            elif kind == REL and value:
+                return "scrolled"
+            elif kind == ABS and code in self.limits:
+                if abs(value - self.origin.setdefault(code, value)) >= self.limits[code]:
+                    return "moved the pointer"
+        return ""
+
+
 class Takeover:
-    """Wait only for readability. Never read, decode, store or grab device events.
+    """Hand control back the moment a person deliberately uses the mouse or keyboard.
 
     Until OpenSky sends its first input of a task, local input is the user giving the
     instruction (Enter, a click on Send, moving the mouse away). It is discarded by reopening
-    the devices. From the first input onward, any local input pauses automation."""
+    the devices. From the first input onward, deliberate local input pauses automation
+    (see Hand); `reason` then says what it was."""
     def __init__(self, closed, paused):
         self.closed, self.paused = closed, paused
         self.disarmed = threading.Event()
@@ -87,6 +158,7 @@ class Takeover:
         self.live = threading.Event()
         self.going_live = threading.Event()
         self.devices = 0
+        self.reason = ""
         self.thread = threading.Thread(target=self._watch, daemon=True, name="manual-takeover")
 
     def disarm(self):
@@ -132,6 +204,7 @@ class Takeover:
     def _watch(self):
         paths = set(physical_devices())
         fds, poll = self._open(paths)
+        hands = {}
         try:
             self.devices = len(fds) if len(fds) == len(paths) else 0
             self.ready.set()
@@ -145,11 +218,22 @@ class Takeover:
                     if len(fds) != len(paths):
                         self.paused.set()
                         break
+                    hands = {fd: Hand(fd) for fd in fds}
                     self.live.set()
-                if poll.poll(60):
-                    if self.live.is_set():
-                        self.paused.set()
-                        break
+                ready = poll.poll(60)
+                if ready and self.live.is_set():
+                    for fd, _ in ready:
+                        try:
+                            data = os.read(fd, EVENT.size * 64)
+                        except BlockingIOError:
+                            continue
+                        except OSError:              # the device was unplugged
+                            data = b""
+                        self.reason = hands[fd].judge(data, time.monotonic())
+                        if self.reason:
+                            self.paused.set()
+                            break
+                elif ready:
                     # The user is still giving the instruction. Drop it without reading.
                     self._close(fds)
                     fds, poll = self._open(paths)

@@ -580,6 +580,18 @@ class HandsFree(unittest.TestCase):
         self.panel.start_job.assert_not_called()
         self.assertGreater(self.run.discard_before, 0)
 
+    def test_continue_after_a_takeover_or_failure_carries_on(self):
+        from background import Job
+        from voice_window import Panel
+        for outcome in ("paused", "failed"):
+            self.panel.start_job.reset_mock()
+            job = self.panel.job = Job("Find a PDF", Mock())
+            job.scope, job.steps = ("drive",), ["Opened Files"]
+            Panel.job_event(self.panel, job, outcome, "x")
+            self.run.pending.append((time.monotonic(), "Continue your work."))
+            Panel.dispatch_next(self.panel, self.run)
+            self.panel.start_job.assert_called_once_with("Find a PDF", ["Opened Files"])
+
     def test_review_stops_listener(self):
         from background import Job
         from voice_window import Panel

@@ -186,3 +186,18 @@ nested desktop and checked by screenshot.
   answers while the calculator was in front.
 - Fast benchmark (8 tasks incl. Guide): 8/8 after the Private-mode changes.
 - Unit tests: 228 (6 skipped). Overlay check 36/36.
+
+## Interface rebuild and reliability
+
+- The window follows Freefall's popover: 360 px, one ask field, a hands-free row with the
+  microphone, mode tabs, a live step card, recent tasks. It follows the desktop's light or
+  dark style.
+- Tasks that failed with `'NoneType' object has no attribute 'get_state_set'`: some apps
+  report accessible children that do not exist. They are skipped.
+- Tasks that paused by themselves: any event from a keyboard, mouse or touchpad used to count
+  as a takeover, even a resting finger. `interrupt.Hand` now requires a key press, click, tap,
+  scroll or real movement.
+- ChatGPT sign-in: each click on the button started another `codex login`, which cancelled the
+  one before. Now one at a time, never while signed in, with the state shown in the window.
+- "Continue" resumes the last paused or failed task.
+- Benchmarks give the planner its own home, so they no longer block a running OpenSky.
