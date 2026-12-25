@@ -89,14 +89,25 @@ focus did not move. Expect about one Approve per task that types and presses Ent
 Moved to Phase 4: element tables (`ax.elements`, `click #N`). The brain only accepts them
 with a target app (Private mode), so the known gap from Phase 1 stays until then.
 
-## Phase 3: Onboarding and settings
+## Phase 3: Onboarding and settings (done)
 
-- [ ] First-run onboarding: pick a model (ChatGPT sign-in through Codex, or paste a key),
-      screen-share consent, microphone, a dry run with an instant command.
-- [ ] Settings pages: Models (any `vendor:model`, best tested model by default), Voice
-      (speak replies, voice stays on this computer, language), Shortcuts, Privacy.
-- [ ] Spoken replies (local text-to-speech, off by default).
-- [ ] Brain diagnostics: status, log location, restart.
+- [x] First-run setup (four steps, shown once; **Run setup again** in Settings): choose the
+      planner (ChatGPT plan with Codex sign-in status and a **Sign in** button, Freefall's
+      tested picks, or any `vendor:model` with its key), screen sharing explained with
+      **Share screen now**, microphone choice with a two-second level test, and a real
+      planner start ("Ready in 3.2 s").
+- [x] Settings window (**Settings…** next to Drive engine):
+  - **Models**: engine, planner list with Freefall's benchmark results
+    (`model_picks.json`), ChatGPT sign-in, API keys in the keyring.
+  - **Voice**: spoken replies on or off, test voice, how talking works.
+  - **Shortcuts**: the overlay's six shortcuts, editable, with a modifier required.
+  - **Privacy**: what leaves the computer, run-log folder, delete run logs, remove all
+    keys, sharing permissions.
+  - **Planner**: status (model, process, address, since), live output, **Restart**,
+    copy output, open run logs. Never shows keys or the owner secret.
+- [x] Spoken replies through Ubuntu's speech-dispatcher, off by default, local only. Text
+      goes on stdin, Bangla gets a Bangla voice, long answers stop at a sentence, Stop
+      silences it, and hands-free listening stays quiet so OpenSky never hears itself.
 
 ## Phase 4: Remaining Freefall features
 
@@ -143,3 +154,9 @@ Nested headless GNOME, 26 Dec 2026.
 - Fast benchmark with a Guide task added: 8/8 in 77.3 s. The Guide task ("Show me where
   the equals button is") answered and pointed at the button in 7.5 s and sent no input.
 - Unit tests: 211 (6 skipped).
+
+## Phase 3 results
+
+26 Dec 2026. Unit tests: 220 (6 skipped), including the real brain's status and restart
+for the Planner page. Every settings page and the first setup step were opened in the
+nested desktop and checked by screenshot.

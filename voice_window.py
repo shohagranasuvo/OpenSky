@@ -23,6 +23,8 @@ import speech_models
 from online_voice import OnlineVoice, TRANSCRIBE, TRANSLATE
 from background import Job, ShortcutJob
 import fastdrive
+import settings_window
+import speech_out
 from fastdrive import FastJob
 from continuous import ContinuousVoice, control, MAX_WAIT, CORRECTION
 from conversation import Conversation
@@ -239,7 +241,7 @@ class Panel:
                                             "second when it can. Classic is the original engine.")
         self.engine_picker.connect("notify::selected", self.set_engine)
         engine_row.append(self.engine_picker)
-        engine_row.append(button("API keys…", self.keys_dialog))
+        engine_row.append(button("Settings…", self.open_settings))
         self.options.append(engine_row)
         self.downloading = None
         self.automic = Gtk.CheckButton(label="Listen when OpenSky opens and run spoken commands")
@@ -826,73 +828,15 @@ class Panel:
         else:
             self.message.set_text("Drive uses the " + ("Fast" if engine == "fast" else "Classic") + " engine.")
 
+    def open_settings(self, page=None):
+        """Models, Voice, Shortcuts, Privacy and Planner diagnostics (Phase 3)."""
+        if getattr(self, "settings_window", None) is None:
+            self.settings_window = settings_window.Settings(self, page or "models")
+        self.settings_window.present(page)
+
     def keys_dialog(self):
-        """Planner and API keys. Keys go to the login keyring and only to the local planner process."""
-        dialog = Gtk.Window(title="Planner and API keys", transient_for=self.window, modal=True)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
-                      margin_top=22, margin_bottom=22, margin_start=22, margin_end=22)
-        dialog.set_child(box)
-        box.append(label("Fast Drive planner", "heading"))
-        box.append(label("Leave empty to use your ChatGPT plan through Codex (no key needed) with the "
-                         "Planner model above. A Claude Pro or Max plan is not an API key: Anthropic "
-                         "needs a key from console.anthropic.com."))
-        planner = Gtk.Entry(placeholder_text="vendor:model, e.g. anthropic:claude-sonnet-5-5", hexpand=True)
-        planner.set_text(fastdrive.settings()["provider"])
-        box.append(planner)
-        info = label("")
-        names = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google Gemini",
-                 "openrouter": "OpenRouter", "deepseek": "DeepSeek"}
-        grid = Gtk.Grid(column_spacing=8, row_spacing=8)
-        entries, states = {}, {}
-        for row, (vendor, name) in enumerate(names.items()):
-            grid.attach(label(name), 0, row, 1, 1)
-            entry = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True)
-            entry.set_property("placeholder-text", "Paste key to save")
-            entries[vendor] = entry
-            grid.attach(entry, 1, row, 1, 1)
-            states[vendor] = label("…")
-            grid.attach(states[vendor], 2, row, 1, 1)
-            def forget(vendor=vendor):
-                threading.Thread(target=lambda: (fastdrive.clear_key(vendor), fastdrive.BRAIN.forget_keys(),
-                                                 GLib.idle_add(states[vendor].set_text, "Not set")),
-                                 daemon=True).start()
-            grid.attach(button("Remove", forget), 3, row, 1, 1)
-        box.append(label("API keys", "heading"))
-        box.append(grid)
-        box.append(info)
-
-        def show_saved():
-            found = fastdrive.saved_keys(timeout=5)
-            for vendor, env in fastdrive.KEYS.items():
-                GLib.idle_add(states[vendor].set_text, "Saved" if env in found else "Not set")
-        threading.Thread(target=show_saved, daemon=True).start()
-
-        def save():
-            spec = planner.get_text().strip()
-            values = {v: e.get_text() for v, e in entries.items() if e.get_text().strip()}
-            try:
-                fastdrive.save_settings(provider=spec)
-            except (OSError, ValueError) as exc:
-                info.set_text(str(exc))
-                return
-            def store():
-                problems = []
-                for vendor, value in values.items():
-                    try:
-                        fastdrive.save_key(vendor, value)
-                        GLib.idle_add(states[vendor].set_text, "Saved")
-                    except Exception as exc:  # locked keyring, bad paste
-                        problems.append(f"{names[vendor]}: {exc}")
-                fastdrive.BRAIN.forget_keys()
-                GLib.idle_add(info.set_text, "; ".join(problems) or "Saved. The planner restarts on the next task.")
-            for entry in entries.values():
-                entry.set_text("")
-            threading.Thread(target=store, daemon=True).start()
-        actions = Gtk.Box(spacing=8, halign=Gtk.Align.END)
-        actions.append(button("Close", dialog.close))
-        actions.append(button("Save", save, "suggested-action"))
-        box.append(actions)
-        dialog.present()
+        """Planner and API keys now live on the Models page of Settings."""
+        self.open_settings("models")
 
     def permissions_dialog(self):
         dialog = Gtk.Window(title="Sharing permissions", transient_for=self.window, modal=True)
@@ -1282,6 +1226,8 @@ class Panel:
         if kind == "paused" and worker.review:
             self.indicate("Review action")
             self.surface()
+        if kind == "finished" and value and fastdrive.settings()["speak"]:
+            speech_out.say(value)
         self.title.set_text(title)
         self.message.set_text("")
         self.state.set_text("Sharing · Mic off" if self.grant else "Mic off")
@@ -1355,6 +1301,7 @@ class Panel:
             self.idle("Type a task or tap the microphone to speak.")
 
     def stop_job(self):
+        speech_out.stop()
         if self.job:
             if isinstance(self.online_request, ContinuousVoice):
                 self.online_request.stop.set()
@@ -2425,6 +2372,8 @@ def main():
             panel.overlay_window = start_overlay_window(panel.overlay)
             panel.indicate()
             GLib.idle_add(panel.listen_on_open)
+            if fastdrive.BRAIN.available() and not fastdrive.settings()["onboarded"]:
+                GLib.idle_add(lambda: (settings_window.Onboarding(panel).present(), False)[1])
             if fastdrive.settings()["engine"] == "fast" and fastdrive.BRAIN.available():
                 spec = fastdrive.provider_spec(panel.selected_drive_model or DRIVE_MODEL)
                 threading.Thread(target=fastdrive.warm, args=(spec,), daemon=True, name="opensky-brain").start()

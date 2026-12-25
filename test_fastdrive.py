@@ -292,7 +292,7 @@ class Wiring(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(fastdrive.permissions, "root", return_value=Path(folder)):
-            self.assertEqual(fastdrive.settings(), {"engine": "fast", "provider": ""})
+            self.assertEqual(fastdrive.settings(), {"engine": "fast", "provider": "", "speak": False, "onboarded": False})
             self.assertEqual(fastdrive.provider_spec("gpt-5.5"), "chatgpt:gpt-5.5")
             fastdrive.save_settings(engine="classic", provider="anthropic:claude-sonnet-5-5")
             self.assertEqual(fastdrive.settings()["engine"], "classic")
@@ -311,6 +311,24 @@ class Wiring(unittest.TestCase):
 @unittest.skipUnless((ENGINE / "AppRun").is_file(), "Freefall engine not installed")
 class RealBrain(unittest.TestCase):
     """The installed brain with its offline fake model and a recording portal session."""
+    def test_status_and_restart_for_the_planner_page(self):
+        brain = fastdrive.Brain(ENGINE)
+        with patch.object(fastdrive, "saved_keys", return_value={}):
+            try:
+                brain.ensure("fake:demo")
+                first = brain.status()
+                self.assertTrue(first["running"])
+                self.assertEqual(first["provider"], "fake:demo")
+                self.assertGreater(first["port"], 0)
+                self.assertNotIn(brain.token, repr(first))
+                brain.restart("fake:demo")
+                second = brain.status()
+                self.assertTrue(second["running"])
+                self.assertNotEqual(first["pid"], second["pid"])
+            finally:
+                brain.close()
+        self.assertFalse(brain.status()["running"])
+
     def test_instant_scroll_runs_through_the_portal_with_no_model(self):
         from test_setup import Sandbox
         brain = fastdrive.Brain(ENGINE)

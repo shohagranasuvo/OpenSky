@@ -302,6 +302,85 @@ class OverlayMode(unittest.TestCase):
         self.assertEqual(hub.snapshot()["mode"], "guide")
 
 
+class SpokenReplies(unittest.TestCase):
+    def test_replies_become_plain_short_sentences(self):
+        import speech_out
+        self.assertEqual(speech_out.speakable("**Done.** See [the docs](https://x.y) or https://a.b/c"),
+                         "Done. See the docs or a link")
+        long = "This is one sentence. " * 40
+        spoken = speech_out.speakable(long)
+        self.assertLessEqual(len(spoken), speech_out.LIMIT)
+        self.assertTrue(spoken.endswith("."))
+        self.assertEqual(speech_out.speakable("```rm -rf /```"), "")
+
+    def test_text_goes_on_stdin_never_as_an_argument(self):
+        from unittest.mock import patch, MagicMock
+        import speech_out
+        proc = MagicMock()
+        with patch("speech_out.available", return_value=True), \
+                patch("speech_out.subprocess.run"), \
+                patch("speech_out.subprocess.Popen", return_value=proc) as popen:
+            self.assertTrue(speech_out.say("-w --pipe hello"))
+            command = popen.call_args[0][0]
+            self.assertNotIn("-w --pipe hello", command)
+            self.assertIn("-e", command)
+            proc.stdin.write.assert_called_once_with(b"-w --pipe hello")
+            speech_out.say("কাজ শেষ")
+            self.assertEqual(popen.call_args[0][0][-2:], ["-l", "bn"])
+
+    def test_off_by_default_and_validated(self):
+        import os, tempfile
+        from unittest.mock import patch
+        import fastdrive
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"XDG_STATE_HOME": home}):
+            self.assertFalse(fastdrive.settings()["speak"])
+            self.assertFalse(fastdrive.settings()["onboarded"])
+            fastdrive.save_settings(speak=True)
+            fastdrive.save_settings(engine="classic")  # other saves keep it
+            self.assertTrue(fastdrive.settings()["speak"])
+            with self.assertRaises(ValueError):
+                fastdrive.save_settings(speak="yes")
+            with self.assertRaises(ValueError):
+                fastdrive.save_settings(owner_token="x")
+
+
+class SettingsPages(unittest.TestCase):
+    def test_tested_models_come_from_freefall_picks(self):
+        import fastdrive
+        choices = fastdrive.model_choices()
+        self.assertEqual(choices[0]["spec"], "")  # the ChatGPT plan stays the default
+        for choice in choices[1:]:
+            self.assertRegex(choice["spec"], fastdrive.SPEC.pattern)
+            self.assertIn(choice["key"], fastdrive.KEYS.values())
+
+    def test_brain_status_never_shows_secrets(self):
+        import fastdrive
+        brain = fastdrive.Brain("/nonexistent")
+        brain.token = "secret-token"
+        status = brain.status()
+        self.assertFalse(status["installed"] or status["running"])
+        self.assertNotIn("secret-token", repr(status))
+
+    def test_shortcuts_need_a_modifier(self):
+        import settings_window as sw
+        self.assertIsNone(sw.shortcut_problem("<Super><Alt>space"))
+        self.assertIsNotNone(sw.shortcut_problem("space"))
+        self.assertIsNotNone(sw.shortcut_problem("<Shift>a"))
+        self.assertIsNotNone(sw.shortcut_problem("nonsense<"))
+
+    def test_shortcuts_edit_the_overlay_schema(self):
+        import settings_window as sw
+        settings = sw.overlay_settings()
+        self.assertIsNotNone(settings)  # the copy in this folder is always there
+        self.assertEqual(settings.get_strv("hold-to-talk"), ["<Super><Alt>space"])
+
+    def test_codex_status_without_codex(self):
+        from unittest.mock import patch
+        import settings_window as sw
+        with patch("settings_window.fastdrive.codex_binary", return_value=""):
+            self.assertFalse(sw.codex_status()[0])
+
+
 class QuitAll(unittest.TestCase):
     """Top bar Quit turns everything off, then exits."""
     def panel(self, busy):

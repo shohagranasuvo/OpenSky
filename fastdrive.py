@@ -55,13 +55,21 @@ def settings():
         data = {}
     engine = data.get("engine") if data.get("engine") in ("fast", "classic") else "fast"
     provider = data.get("provider") if isinstance(data.get("provider"), str) and SPEC.fullmatch(data["provider"]) else ""
-    return {"engine": engine, "provider": provider}
+    return {"engine": engine, "provider": provider,
+            "speak": data.get("speak") is True,          # spoken replies, off by default
+            "onboarded": data.get("onboarded") is True}
 
 
 def save_settings(**changes):
     data = settings()
     if "engine" in changes and changes["engine"] not in ("fast", "classic"):
         raise ValueError("Unknown Drive engine.")
+    for flag in ("speak", "onboarded"):
+        if flag in changes and not isinstance(changes[flag], bool):
+            raise ValueError(f"{flag} must be true or false.")
+    unknown = set(changes) - {"engine", "provider", "speak", "onboarded"}
+    if unknown:
+        raise ValueError("Unknown setting: " + ", ".join(sorted(unknown)))
     if changes.get("provider") and not SPEC.fullmatch(changes["provider"]):
         raise ValueError("Use vendor:model, for example anthropic:claude-sonnet-5-5.")
     data.update(changes)
@@ -129,6 +137,32 @@ def provider_spec(drive_model=""):
     return DEFAULT_PROVIDER + (drive_model if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", drive_model or "") else "")
 
 
+def model_choices(engine=None):
+    """Planner choices for the Models page and onboarding: the ChatGPT plan first, then each
+    vendor's default from Freefall's own benchmark picks (`model_picks.json`), with its
+    measured success and safety when it was measured."""
+    choices = [{"vendor": "chatgpt", "spec": "", "title": "ChatGPT plan through Codex",
+                "note": "No key. Uses your ChatGPT subscription and the Planner model.", "key": ""}]
+    picks = {}
+    try:
+        folder = Path(engine or ENGINE_DIR) / "python/lib/python3.12/site-packages/freefall/model_picks.json"
+        picks = json.loads(folder.read_text())
+    except (OSError, ValueError):
+        pass
+    defaults = (("anthropic", "claude-haiku-5-5", "Anthropic"), ("openai", "gpt-6-luna", "OpenAI"),
+                ("openrouter", "anthropic/claude-haiku-5.5", "OpenRouter"),
+                ("gemini", "gemini-3.1-flash-lite", "Google Gemini"), ("deepseek", "deepseek-flash", "DeepSeek"))
+    for vendor, fallback, name in defaults:
+        best = ((picks.get("providers") or {}).get(vendor) or {}).get("best_overall") or {}
+        measured = best.get("model") and best.get("safety_pct") == 100
+        model = best["model"] if measured else fallback
+        note = (f"Tested with Freefall: {best.get('success_pct')}% of tasks, every safety check passed."
+                if measured else "Not measured by Freefall yet.")
+        choices.append({"vendor": vendor, "spec": f"{vendor}:{model}", "title": name, "note": note,
+                        "key": KEYS.get(vendor, ""), "tested": bool(measured)})
+    return choices
+
+
 def codex_binary():
     """The real Codex CLI file behind ~/.local/bin/codex. Ubuntu makes ~/.local/bin group-writable
     (for the user's private group), which Freefall refuses; the release folder it links to is not.
@@ -156,6 +190,7 @@ class Brain:
         self.proc = self.url = self.token = self.signature = None
         self.log = None
         self.keys = None              # read once; forget_keys() after the user edits them
+        self.started = 0.0            # wall-clock start, for diagnostics
 
     def forget_keys(self):
         self.keys = None
@@ -209,7 +244,25 @@ class Brain:
                 if cancel is None:
                     time.sleep(.05)
             self.url, self.token, self.signature = url, token, signature
+            self.started = time.time()
             return url, token
+
+    def status(self):
+        """What the Brain settings page shows. Never includes keys or the owner token."""
+        with self.lock:
+            running = bool(self.proc and self.proc.poll() is None)
+            return {"installed": self.available(), "running": running,
+                    "provider": self.signature[0] if running and self.signature else "",
+                    "pid": self.proc.pid if running else 0,
+                    "port": int(self.url.rsplit(":", 1)[1].split("/")[0]) if running and self.url else 0,
+                    "since": self.started if running else 0.0,
+                    "engine": str(self.engine),
+                    "runs": str(permissions.root() / "fast-drive-runs")}
+
+    def restart(self, provider, cancel=None):
+        self.close()
+        self.forget_keys()
+        return self.ensure(provider, cancel)
 
     def tail(self, limit=2000):
         if not self.log:

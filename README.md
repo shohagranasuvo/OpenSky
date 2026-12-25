@@ -34,6 +34,8 @@ On the Fast engine the overlay follows Freefall's design:
 - Hold **Super+Alt+Space** in any app, speak, and let go to send.
 - Click the capsule for the panel: an ask field, a **Drive / Guide** switch, the current task and recent steps.
 
+The first time OpenSky opens after this update, a short setup asks which planner to use, explains screen sharing, tests the microphone and starts the planner once. **Settings…** (next to Drive engine) holds Models, Voice (spoken replies, off by default and made on this computer), Shortcuts, Privacy and Planner status with a restart button.
+
 ## Speed and precise control
 
 Drive sends the current screen with your request, so the planner can act on its first turn instead of first asking to look. It can batch safe steps, such as clicking a field, typing and pressing Enter, into one action with a single result image. OpenSky also lists the active window's accessible controls (buttons, menus, tabs, fields) and activates them exactly by name, an approach adapted from Freefall's element tables. In OpenSky's nested-desktop benchmark this halved task time (88 s to 43 s for four tasks) and fixed misplaced clicks. Accessible control names from the active window are sent to Codex along with the screenshot. Password fields are never listed.

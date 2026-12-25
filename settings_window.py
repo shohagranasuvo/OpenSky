@@ -1,0 +1,735 @@
+"""Settings and first-run setup (Phase 3), after Freefall's Settings and onboarding.
+
+Pages: Models, Voice, Shortcuts, Privacy, Planner. Keys go to the login keyring and only to
+the local planner process; nothing here sends anything over the network except Codex's
+own sign-in, which the user starts.
+"""
+import shutil
+import subprocess
+import threading
+import time
+from contextlib import suppress
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+
+import fastdrive  # noqa: E402
+import speech_out  # noqa: E402
+
+EXTENSION = "opensky-activity@opensky.local"
+SCHEMA = "org.gnome.shell.extensions.opensky-activity"
+SHORTCUTS = (("hold-to-talk", "Hold to talk"), ("voice-input", "Start voice input"),
+             ("toggle-mic", "Microphone on or off"), ("toggle-panel", "Open or close the panel"),
+             ("toggle-overlay", "Show or hide the overlay"), ("stop-task", "Stop OpenSky"))
+VENDOR_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google Gemini",
+                "openrouter": "OpenRouter", "deepseek": "DeepSeek"}
+
+
+def text(value, css=None, wrap=True, selectable=False):
+    widget = Gtk.Label(label=value, xalign=0, wrap=wrap, selectable=selectable)
+    if css:
+        widget.add_css_class(css)
+    return widget
+
+
+def action(title, callback, css=None):
+    widget = Gtk.Button(label=title)
+    widget.connect("clicked", lambda *_: callback())
+    if css:
+        widget.add_css_class(css)
+    return widget
+
+
+def column(spacing=10):
+    return Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
+
+
+def later(function, *args):
+    GLib.idle_add(lambda: (function(*args), False)[1])
+
+
+# ---------------------------------------------------------------- overlay shortcuts
+
+def overlay_settings():
+    """The overlay extension's settings, from the installed copy or the one in this folder
+    (same schema and path, so both edit the same values)."""
+    folders = (Path(GLib.get_user_data_dir()) / "gnome-shell/extensions" / EXTENSION / "schemas",
+               Path(__file__).with_name("overlay") / "gnome" / EXTENSION / "schemas")
+    for folder in folders:
+        if not (folder / "gschemas.compiled").is_file():
+            continue
+        try:
+            source = Gio.SettingsSchemaSource.new_from_directory(
+                str(folder), Gio.SettingsSchemaSource.get_default(), False)
+        except GLib.Error:
+            continue
+        schema = source.lookup(SCHEMA, False)
+        if schema:
+            return Gio.Settings.new_full(schema, None, None)
+    return None
+
+
+def shortcut_problem(accel):
+    """None when `accel` is a usable global shortcut, else why not."""
+    ok, key, mods = Gtk.accelerator_parse(accel or "")
+    if not ok or not key:
+        return "Use a shortcut like <Super><Alt>space."
+    if not mods & (Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK):
+        return "Add Super, Ctrl or Alt so typing never triggers it."
+    return None
+
+
+def shortcut_label(accel):
+    ok, key, mods = Gtk.accelerator_parse(accel or "")
+    return Gtk.accelerator_get_label(key, mods) if ok and key else "Off"
+
+
+# ---------------------------------------------------------------- ChatGPT plan (Codex)
+
+def codex_status(timeout=8):
+    """(signed_in, words). Runs `codex login status`; never reads Codex's files."""
+    codex = fastdrive.codex_binary()
+    if not codex:
+        return False, "Codex is not installed. Install it, or use an API key."
+    try:
+        done = subprocess.run([codex, "login", "status"], capture_output=True, text=True,
+                              timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return False, "Codex did not answer. Try again."
+    words = (done.stdout or done.stderr).strip().splitlines()
+    if done.returncode == 0:
+        return True, "Signed in to ChatGPT through Codex."
+    return False, (words[-1][:160] if words else "Not signed in.")
+
+
+def codex_sign_in():
+    """Start Codex's own browser sign-in. Returns the process, or None."""
+    codex = fastdrive.codex_binary()
+    if not codex:
+        return None
+    with suppress(OSError):
+        return subprocess.Popen([codex, "login"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+    return None
+
+
+class PlannerPicker:
+    """Radio list of planner choices: the ChatGPT plan, Freefall's tested picks, or any
+    vendor:model. Shared by the Models page and onboarding."""
+    def __init__(self, engine):
+        self.box = column(6)
+        self.choices = fastdrive.model_choices(engine)
+        current = fastdrive.settings()["provider"]
+        self.buttons = []
+        group = None
+        matched = False
+        for choice in self.choices:
+            title = choice["title"] if not choice["spec"] else f"{choice['title']}  ·  {choice['spec']}"
+            radio = Gtk.CheckButton(label=title)
+            if group:
+                radio.set_group(group)
+            group = group or radio
+            if choice["spec"] == current:
+                radio.set_active(True)
+                matched = True
+            self.buttons.append(radio)
+            self.box.append(radio)
+            note = text(choice["note"], "dim-label")
+            note.set_margin_start(28)
+            self.box.append(note)
+        self.other = Gtk.CheckButton(label="Another model")
+        self.other.set_group(group)
+        self.box.append(self.other)
+        self.entry = Gtk.Entry(placeholder_text="vendor:model, e.g. anthropic:claude-sonnet-5-5")
+        self.entry.set_margin_start(28)
+        self.box.append(self.entry)
+        if current and not matched:
+            self.other.set_active(True)
+            self.entry.set_text(current)
+        elif not current:
+            self.buttons[0].set_active(True)
+        self.entry.connect("changed", lambda *_: self.other.set_active(True) if self.entry.get_text() else None)
+
+    def spec(self):
+        if self.other.get_active():
+            return self.entry.get_text().strip()
+        for radio, choice in zip(self.buttons, self.choices):
+            if radio.get_active():
+                return choice["spec"]
+        return ""
+
+    def vendor(self):
+        spec = self.spec()
+        return spec.split(":", 1)[0] if spec else "chatgpt"
+
+
+# ---------------------------------------------------------------- settings window
+
+class Settings:
+    PAGES = (("models", "Models"), ("voice", "Voice"), ("shortcuts", "Shortcuts"),
+             ("privacy", "Privacy"), ("brain", "Planner"))
+
+    def __init__(self, panel, page="models"):
+        self.panel = panel
+        self.window = Gtk.Window(title="OpenSky settings", transient_for=panel.window,
+                                 default_width=760, default_height=600)
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, hexpand=True, vexpand=True)
+        sidebar = Gtk.StackSidebar(stack=self.stack)
+        sidebar.set_size_request(170, -1)
+        body = Gtk.Box()
+        body.append(sidebar)
+        body.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+        body.append(self.stack)
+        self.window.set_child(body)
+        builders = {"models": self.models, "voice": self.voice, "shortcuts": self.shortcuts,
+                    "privacy": self.privacy, "brain": self.brain}
+        for name, title in self.PAGES:
+            content = column(12)
+            for side in ("top", "bottom", "start", "end"):
+                getattr(content, f"set_margin_{side}")(22)
+            builders[name](content)
+            scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
+            scroll.set_child(content)
+            self.stack.add_titled(scroll, name, title)
+        self.stack.set_visible_child_name(page)
+        self.timer = GLib.timeout_add_seconds(1, self.refresh_brain)
+        self.window.connect("close-request", self.closed)
+        self.refresh_brain()
+
+    def present(self, page=None):
+        if page:
+            self.stack.set_visible_child_name(page)
+        self.window.present()
+
+    def closed(self, *_):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+        if getattr(self.panel, "settings_window", None) is self:
+            self.panel.settings_window = None
+        return False
+
+    def busy(self):
+        panel = self.panel
+        return bool(getattr(panel, "job", None) or getattr(panel, "requesting", False))
+
+    # ---- Models ------------------------------------------------------------------------
+    def models(self, page):
+        page.append(text("Drive engine", "heading"))
+        engine = Gtk.DropDown.new_from_strings(["Fast (Freefall brain, live screen)",
+                                                "Classic (Codex, one screenshot per step)"])
+        engine.set_selected(0 if fastdrive.settings()["engine"] == "fast" else 1)
+        picker = getattr(self.panel, "engine_picker", None)
+        engine.connect("notify::selected", lambda *_: picker.set_selected(engine.get_selected()) if picker
+                       else fastdrive.save_settings(engine="fast" if engine.get_selected() == 0 else "classic"))
+        page.append(engine)
+
+        page.append(text("Planner", "heading"))
+        page.append(text("The model that plans Fast Drive and Guide. Freefall's benchmark picks are "
+                         "marked. A Claude Pro or Max plan is not an API key: Anthropic needs a key "
+                         "from console.anthropic.com."))
+        self.planner = PlannerPicker(fastdrive.BRAIN.engine)
+        page.append(self.planner.box)
+        self.codex_line = text("Checking ChatGPT sign-in…", "dim-label")
+        sign = action("Sign in to ChatGPT", self.sign_in)
+        row = Gtk.Box(spacing=8)
+        row.append(self.codex_line)
+        row.append(sign)
+        self.codex_line.set_hexpand(True)
+        page.append(row)
+        threading.Thread(target=lambda: later(self.show_codex, *codex_status()), daemon=True).start()
+
+        page.append(text("API keys", "heading"))
+        page.append(text("Stored in your login keyring. Only the local planner process receives them."))
+        grid = Gtk.Grid(column_spacing=8, row_spacing=8)
+        self.key_entries, self.key_states = {}, {}
+        for row_index, (vendor, name) in enumerate(VENDOR_NAMES.items()):
+            grid.attach(text(name, wrap=False), 0, row_index, 1, 1)
+            entry = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True)
+            entry.set_property("placeholder-text", "Paste key to save")
+            self.key_entries[vendor] = entry
+            grid.attach(entry, 1, row_index, 1, 1)
+            self.key_states[vendor] = text("…", "dim-label", wrap=False)
+            grid.attach(self.key_states[vendor], 2, row_index, 1, 1)
+            grid.attach(action("Remove", lambda v=vendor: self.remove_key(v)), 3, row_index, 1, 1)
+        page.append(grid)
+        self.models_info = text("")
+        page.append(self.models_info)
+        actions = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        actions.append(action("Run setup again", self.setup_again))
+        actions.append(action("Save", self.save_models, "suggested-action"))
+        page.append(actions)
+        threading.Thread(target=self.show_saved_keys, daemon=True).start()
+
+    def show_codex(self, signed_in, words):
+        self.codex_line.set_text(words)
+
+    def sign_in(self):
+        if not codex_sign_in():
+            self.codex_line.set_text("Codex is not installed. Use an API key instead.")
+            return
+        self.codex_line.set_text("Finish signing in in your browser…")
+
+        def wait():
+            for _ in range(60):
+                time.sleep(3)
+                signed_in, words = codex_status()
+                if signed_in:
+                    later(self.show_codex, signed_in, words)
+                    return
+            later(self.show_codex, False, "Not signed in yet. Try again.")
+        threading.Thread(target=wait, daemon=True).start()
+
+    def show_saved_keys(self):
+        found = fastdrive.saved_keys(timeout=5)
+        for vendor, env in fastdrive.KEYS.items():
+            if vendor in self.key_states:
+                later(self.key_states[vendor].set_text, "Saved" if env in found else "Not set")
+
+    def remove_key(self, vendor):
+        def work():
+            with suppress(Exception):
+                fastdrive.clear_key(vendor)
+            fastdrive.BRAIN.forget_keys()
+            later(self.key_states[vendor].set_text, "Not set")
+        threading.Thread(target=work, daemon=True).start()
+
+    def save_models(self):
+        spec = self.planner.spec()
+        values = {v: e.get_text() for v, e in self.key_entries.items() if e.get_text().strip()}
+        vendor = self.planner.vendor()
+        if vendor in VENDOR_NAMES and vendor not in values and self.key_states[vendor].get_text() != "Saved":
+            self.models_info.set_text(f"Paste a {VENDOR_NAMES[vendor]} key first, or pick the ChatGPT plan.")
+            return
+        try:
+            fastdrive.save_settings(provider=spec)
+        except (OSError, ValueError) as exc:
+            self.models_info.set_text(str(exc))
+            return
+        for entry in self.key_entries.values():
+            entry.set_text("")
+
+        def store():
+            problems = []
+            for name, value in values.items():
+                try:
+                    fastdrive.save_key(name, value)
+                    later(self.key_states[name].set_text, "Saved")
+                except Exception as exc:  # locked keyring, bad paste
+                    problems.append(f"{VENDOR_NAMES[name]}: {exc}")
+            fastdrive.BRAIN.forget_keys()
+            later(self.models_info.set_text, "; ".join(problems) or "Saved. The planner restarts on the next task.")
+        threading.Thread(target=store, daemon=True).start()
+
+    def setup_again(self):
+        Onboarding(self.panel).present()
+
+    # ---- Voice -------------------------------------------------------------------------
+    def voice(self, page):
+        page.append(text("Spoken replies", "heading"))
+        row = Gtk.Box(spacing=12)
+        row.append(text("Speak OpenSky's answers aloud", wrap=False))
+        self.speak = Gtk.Switch(halign=Gtk.Align.END, hexpand=True, valign=Gtk.Align.CENTER)
+        self.speak.set_active(fastdrive.settings()["speak"])
+        self.speak.set_sensitive(speech_out.available())
+        self.speak.connect("notify::active", self.set_speak)
+        row.append(self.speak)
+        page.append(row)
+        page.append(text("Ubuntu's speech-dispatcher reads them on this computer; OpenSky sends nothing "
+                         "online for it. Off by default. Hands-free listening stays quiet so OpenSky "
+                         "never hears itself." if speech_out.available() else
+                         "Install speech-dispatcher (sudo apt install speech-dispatcher) to hear replies."))
+        page.append(action("Test voice", lambda: speech_out.say("This is how OpenSky answers you.")))
+        page.append(text("Talking to OpenSky", "heading"))
+        talk = overlay_settings()
+        hold = shortcut_label((talk.get_strv("hold-to-talk") or [""])[0]) if talk else "Super+Alt+Space"
+        page.append(text(f"Hold {hold} in any app, speak, and let go to send. Speech goes to the voice "
+                         "model chosen in the main window: an on-device model keeps your voice on this "
+                         "computer; an online model sends the clip to OpenAI."))
+
+    def set_speak(self, switch, _param):
+        try:
+            fastdrive.save_settings(speak=switch.get_active())
+        except (OSError, ValueError):
+            return
+        if not switch.get_active():
+            speech_out.stop()
+
+    # ---- Shortcuts ---------------------------------------------------------------------
+    def shortcuts(self, page):
+        page.append(text("Shortcuts", "heading"))
+        settings = overlay_settings()
+        if settings is None:
+            page.append(text("Install the activity overlay (overlay/install-extension.sh) to use these shortcuts."))
+            return
+        page.append(text("Global shortcuts handled by the activity overlay. Type a shortcut such as "
+                         "<Super><Alt>space and press Enter."))
+        grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        self.shortcut_info = text("")
+        for row_index, (key, title) in enumerate(SHORTCUTS):
+            current = (settings.get_strv(key) or [""])[0]
+            grid.attach(text(title, wrap=False), 0, row_index, 1, 1)
+            entry = Gtk.Entry(text=current, hexpand=True)
+            shown = text(shortcut_label(current), "dim-label", wrap=False)
+            grid.attach(entry, 1, row_index, 1, 1)
+            grid.attach(shown, 2, row_index, 1, 1)
+
+            def apply(_entry, key=key, entry=entry, shown=shown):
+                value = entry.get_text().strip()
+                problem = shortcut_problem(value)
+                if problem:
+                    self.shortcut_info.set_text(problem)
+                    return
+                settings.set_strv(key, [value])
+                shown.set_text(shortcut_label(value))
+                self.shortcut_info.set_text("Saved. The overlay uses it right away.")
+
+            def reset(key=key, entry=entry, shown=shown):
+                settings.reset(key)
+                value = (settings.get_strv(key) or [""])[0]
+                entry.set_text(value)
+                shown.set_text(shortcut_label(value))
+            entry.connect("activate", apply)
+            grid.attach(action("Reset", reset), 3, row_index, 1, 1)
+        page.append(grid)
+        page.append(self.shortcut_info)
+        page.append(text("Ctrl+Alt+X always stops OpenSky. It is a system shortcut that ./install.sh sets."))
+
+    # ---- Privacy -----------------------------------------------------------------------
+    def privacy(self, page):
+        page.append(text("What leaves this computer", "heading"))
+        for line in (
+                "• Fast Drive and Guide: changed frames of the screen you shared, your request and the "
+                "focused control's role and name go to the planner you picked (OpenAI through Codex, "
+                "or the vendor of your API key). Typed text and field values are never reported.",
+                "• Keys stay in your login keyring and go only to the local planner process.",
+                "• The planner listens on 127.0.0.1 only and serves only this OpenSky, proven by a "
+                "secret made for each run.",
+                "• Sensitive steps (sending, deleting, passwords) always ask first. No answer means no.",
+                "• Spoken replies are made on this computer."):
+            page.append(text(line))
+        page.append(text("Stored on this computer", "heading"))
+        runs = Path(fastdrive.BRAIN.status()["runs"])
+        page.append(text(f"Planner run logs: {runs}", selectable=True))
+        self.privacy_info = text("")
+        buttons = Gtk.Box(spacing=8)
+        buttons.append(action("Delete run logs", lambda: self.delete_runs(runs)))
+        buttons.append(action("Remove all API keys", self.remove_all_keys, "destructive-action"))
+        if hasattr(self.panel, "permissions_dialog"):
+            buttons.append(action("Sharing permissions…", self.panel.permissions_dialog))
+        page.append(buttons)
+        page.append(self.privacy_info)
+
+    def delete_runs(self, runs):
+        if self.busy():
+            self.privacy_info.set_text("Stop the current task first.")
+            return
+        removed = 0
+        if runs.is_dir() and not runs.is_symlink():
+            for item in runs.iterdir():
+                with suppress(OSError):
+                    if item.is_dir() and not item.is_symlink():
+                        shutil.rmtree(item)
+                    else:
+                        item.unlink()
+                    removed += 1
+        self.privacy_info.set_text(f"Deleted {removed} run log{'s' if removed != 1 else ''}.")
+
+    def remove_all_keys(self):
+        def work():
+            for vendor in fastdrive.KEYS:
+                with suppress(Exception):
+                    fastdrive.clear_key(vendor)
+            fastdrive.BRAIN.forget_keys()
+            for state in getattr(self, "key_states", {}).values():
+                later(state.set_text, "Not set")
+            later(self.privacy_info.set_text, "All API keys removed from the keyring.")
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---- Planner (brain diagnostics) ----------------------------------------------------
+    def brain(self, page):
+        page.append(text("Planner status", "heading"))
+        grid = Gtk.Grid(column_spacing=14, row_spacing=6)
+        self.brain_values = {}
+        for row_index, (key, title) in enumerate((("state", "State"), ("provider", "Model"),
+                                                  ("pid", "Process"), ("port", "Address"),
+                                                  ("since", "Running since"), ("engine", "Engine"))):
+            grid.attach(text(title, "dim-label", wrap=False), 0, row_index, 1, 1)
+            self.brain_values[key] = text("…", selectable=True)
+            grid.attach(self.brain_values[key], 1, row_index, 1, 1)
+        page.append(grid)
+        page.append(text("Recent planner output", "heading"))
+        self.brain_log = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+                                      cursor_visible=False)
+        frame = Gtk.ScrolledWindow(min_content_height=180, vexpand=True)
+        frame.set_child(self.brain_log)
+        page.append(frame)
+        self.brain_info = text("")
+        buttons = Gtk.Box(spacing=8)
+        buttons.append(action("Restart planner", self.restart_brain, "suggested-action"))
+        buttons.append(action("Copy output", self.copy_log))
+        buttons.append(action("Open run logs", self.open_runs))
+        page.append(buttons)
+        page.append(self.brain_info)
+
+    def refresh_brain(self):
+        if not hasattr(self, "brain_values"):
+            return True
+        status = fastdrive.BRAIN.status()
+        words = ("Not installed: run ./install-engine.sh" if not status["installed"]
+                 else "Running" if status["running"] else "Stopped (starts with the next task)")
+        values = {"state": words, "provider": status["provider"] or "—",
+                  "pid": str(status["pid"] or "—"),
+                  "port": f"127.0.0.1:{status['port']}" if status["port"] else "—",
+                  "since": time.strftime("%H:%M:%S", time.localtime(status["since"])) if status["since"] else "—",
+                  "engine": status["engine"]}
+        for key, value in values.items():
+            if self.brain_values[key].get_text() != value:
+                self.brain_values[key].set_text(value)
+        tail = fastdrive.BRAIN.tail(4000) or "No output yet."
+        buffer = self.brain_log.get_buffer()
+        if buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False) != tail:
+            buffer.set_text(tail)
+        return True
+
+    def restart_brain(self):
+        if self.busy():
+            self.brain_info.set_text("Stop the current task first.")
+            return
+        spec = fastdrive.provider_spec(getattr(self.panel, "selected_drive_model", "") or "")
+        self.brain_info.set_text(f"Restarting {spec}…")
+
+        def work():
+            started = time.monotonic()
+            try:
+                fastdrive.BRAIN.restart(spec)
+                later(self.brain_info.set_text, f"Planner ready in {time.monotonic() - started:.1f} s.")
+            except Exception as exc:
+                later(self.brain_info.set_text, str(exc)[:300])
+        threading.Thread(target=work, daemon=True).start()
+
+    def copy_log(self):
+        self.window.get_clipboard().set(fastdrive.BRAIN.tail(20000) or "")
+        self.brain_info.set_text("Planner output copied.")
+
+    def open_runs(self):
+        runs = Path(fastdrive.BRAIN.status()["runs"])
+        runs.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with suppress(GLib.Error):
+            Gio.AppInfo.launch_default_for_uri(runs.as_uri(), None)
+
+
+# ---------------------------------------------------------------- first-run setup
+
+class Onboarding:
+    """Four steps: planner, screen sharing, microphone, a real planner check."""
+    STEPS = ("model", "screen", "mic", "check")
+
+    def __init__(self, panel):
+        self.panel = panel
+        self.window = Gtk.Window(title="Set up OpenSky", transient_for=panel.window, modal=True,
+                                 default_width=560, default_height=560)
+        outer = column(14)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(outer, f"set_margin_{side}")(24)
+        self.progress = text("", "dim-label")
+        outer.append(self.progress)
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, vexpand=True)
+        outer.append(self.stack)
+        for name in self.STEPS:
+            page = column(12)
+            getattr(self, f"step_{name}")(page)
+            self.stack.add_named(page, name)
+        nav = Gtk.Box(spacing=8)
+        self.back = action("Back", lambda: self.go(-1))
+        self.skip = action("Set up later", self.finish)
+        self.next = action("Next", lambda: self.go(1), "suggested-action")
+        nav.append(self.back)
+        nav.append(Gtk.Box(hexpand=True))
+        nav.append(self.skip)
+        nav.append(self.next)
+        outer.append(nav)
+        self.window.set_child(outer)
+        self.window.connect("close-request", lambda *_: (self.mark_done(), False)[1])
+        self.index = 0
+        self.show()
+
+    def present(self):
+        self.window.present()
+
+    def show(self):
+        self.stack.set_visible_child_name(self.STEPS[self.index])
+        self.progress.set_text(f"Step {self.index + 1} of {len(self.STEPS)}")
+        self.back.set_sensitive(self.index > 0)
+        self.next.set_label("Finish" if self.index == len(self.STEPS) - 1 else "Next")
+
+    def go(self, step):
+        if step > 0 and self.STEPS[self.index] == "model" and not self.save_model():
+            return
+        if step > 0 and self.index == len(self.STEPS) - 1:
+            self.finish()
+            return
+        self.index = max(0, min(len(self.STEPS) - 1, self.index + step))
+        self.show()
+
+    def mark_done(self):
+        with suppress(OSError, ValueError):
+            fastdrive.save_settings(onboarded=True)
+
+    def finish(self):
+        self.mark_done()
+        self.window.close()
+
+    # ---- step 1: the planner ------------------------------------------------------------
+    def step_model(self, page):
+        page.append(text("Choose how OpenSky plans", "title-2"))
+        page.append(text("OpenSky watches the screen you share and acts with your permission. Pick "
+                         "the model that plans its steps. You can change this later in Settings."))
+        self.picker = PlannerPicker(fastdrive.BRAIN.engine)
+        page.append(self.picker.box)
+        self.key = Gtk.PasswordEntry(show_peek_icon=True)
+        self.key.set_property("placeholder-text", "API key for the model above (not needed for the ChatGPT plan)")
+        page.append(self.key)
+        self.model_info = text("Checking ChatGPT sign-in…", "dim-label")
+        page.append(self.model_info)
+        sign = action("Sign in to ChatGPT", self.sign_in)
+        sign.set_halign(Gtk.Align.START)
+        page.append(sign)
+        threading.Thread(target=lambda: later(self.model_info.set_text, codex_status()[1]), daemon=True).start()
+
+    def sign_in(self):
+        if not codex_sign_in():
+            self.model_info.set_text("Codex is not installed. Use an API key instead.")
+            return
+        self.model_info.set_text("Finish signing in in your browser…")
+
+        def wait():
+            for _ in range(60):
+                time.sleep(3)
+                signed_in, words = codex_status()
+                if signed_in:
+                    later(self.model_info.set_text, words)
+                    return
+        threading.Thread(target=wait, daemon=True).start()
+
+    def save_model(self):
+        spec, vendor, key = self.picker.spec(), self.picker.vendor(), self.key.get_text().strip()
+        try:
+            fastdrive.save_settings(provider=spec)
+        except (OSError, ValueError) as exc:
+            self.model_info.set_text(str(exc))
+            return False
+        if key and vendor in fastdrive.KEYS:
+            self.key.set_text("")
+
+            def store():
+                try:
+                    fastdrive.save_key(vendor, key)
+                    fastdrive.BRAIN.forget_keys()
+                    later(self.model_info.set_text, f"{VENDOR_NAMES.get(vendor, vendor)} key saved to your keyring.")
+                except Exception as exc:
+                    later(self.model_info.set_text, f"Could not save the key: {exc}")
+            threading.Thread(target=store, daemon=True).start()
+        return True
+
+    # ---- step 2: screen sharing ---------------------------------------------------------
+    def step_screen(self, page):
+        page.append(text("Share your screen", "title-2"))
+        page.append(text("When your first task starts, Ubuntu asks which screen OpenSky may see and "
+                         "control. Choose your screen and allow remote control. Ubuntu can remember the "
+                         "choice, so it asks again only when you forget it."))
+        page.append(text("While OpenSky works, an orange pointer shows where it acts. Move the mouse or "
+                         "type to take over: it pauses. Ctrl+Alt+X or Quit in the top bar stops "
+                         "everything."))
+        self.screen_info = text("", "dim-label")
+        if hasattr(self.panel, "request_access"):
+            share = action("Share screen now", self.share)
+            share.set_halign(Gtk.Align.START)
+            page.append(share)
+        page.append(self.screen_info)
+
+    def share(self):
+        try:
+            self.panel.request_access()
+            self.screen_info.set_text("Ubuntu is asking. Pick your screen in its dialog.")
+        except Exception as exc:
+            self.screen_info.set_text(f"Sharing could not start: {exc}")
+
+    # ---- step 3: microphone -------------------------------------------------------------
+    def step_mic(self, page):
+        page.append(text("Microphone (optional)", "title-2"))
+        page.append(text("Hold Super+Alt+Space in any app and speak, or type instead. The microphone "
+                         "starts only when you ask."))
+        names = []
+        picker = getattr(self.panel, "mic", None)
+        model = picker.get_model() if picker else None
+        if model is not None:
+            names = [model.get_string(i) for i in range(model.get_n_items())]
+        self.mic = Gtk.DropDown.new_from_strings(names or ["No microphone found"])
+        if picker and names:
+            self.mic.set_selected(picker.get_selected())
+            self.mic.connect("notify::selected", lambda *_: picker.set_selected(self.mic.get_selected()))
+        page.append(self.mic)
+        self.level = Gtk.LevelBar(min_value=0, max_value=1)
+        page.append(self.level)
+        self.mic_info = text("", "dim-label")
+        test = action("Test microphone", self.test_mic)
+        test.set_halign(Gtk.Align.START)
+        test.set_sensitive(bool(names) and bool(getattr(self.panel, "devices", None)))
+        page.append(test)
+        page.append(self.mic_info)
+
+    def test_mic(self):
+        devices = getattr(self.panel, "devices", None) or []
+        index = self.mic.get_selected()
+        if index >= len(devices):
+            return
+        self.mic_info.set_text("Say something for two seconds…")
+
+        def work():
+            from voice import listen
+            peak, deadline = 0, time.monotonic() + 2
+            try:
+                for block in listen(devices[index], lambda: time.monotonic() >= deadline):
+                    level = max(map(abs, memoryview(block).cast("h")), default=0) / 32768
+                    peak = max(peak, level)
+                    later(self.level.set_value, min(1, level * 3))
+            except Exception as exc:
+                later(self.mic_info.set_text, f"The microphone could not start: {exc}")
+                return
+            later(self.mic_info.set_text, "OpenSky can hear you." if peak > .03 else
+                  "Very quiet. Check the input volume in Ubuntu Settings > Sound.")
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---- step 4: a real planner check ---------------------------------------------------
+    def step_check(self, page):
+        page.append(text("Check the planner", "title-2"))
+        page.append(text("OpenSky starts the planner on this computer with your choice and confirms it "
+                         "is ready. Nothing on your screen is touched."))
+        self.check_info = text("", "dim-label")
+        check = action("Check now", self.check, "suggested-action")
+        check.set_halign(Gtk.Align.START)
+        page.append(check)
+        page.append(self.check_info)
+        page.append(text("Then try: “scroll down” (instant, no model), “Show me where the Wi-Fi "
+                         "settings are” in Guide, or “Open the calculator and compute 12 × 7” in Drive."))
+
+    def check(self):
+        if not fastdrive.BRAIN.available():
+            self.check_info.set_text("The Freefall engine is missing. Run ./install-engine.sh, or use Classic.")
+            return
+        spec = fastdrive.provider_spec(getattr(self.panel, "selected_drive_model", "") or "")
+        self.check_info.set_text(f"Starting {spec}…")
+
+        def work():
+            started = time.monotonic()
+            try:
+                fastdrive.BRAIN.restart(spec)
+                later(self.check_info.set_text, f"Ready in {time.monotonic() - started:.1f} s with {spec}.")
+            except Exception as exc:
+                later(self.check_info.set_text, str(exc)[:300])
+        threading.Thread(target=work, daemon=True).start()
