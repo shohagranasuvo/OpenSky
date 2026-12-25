@@ -1,5 +1,6 @@
 """Consent and live status UI for OpenSky. Automatic translation is an explicit per-user preference."""
 from pathlib import Path
+from contextlib import suppress
 import json
 import subprocess
 import time
@@ -89,7 +90,7 @@ class Panel:
         self.closing = False
         self.window = Gtk.ApplicationWindow(application=app, title="OpenSky")
         self.window.set_icon_name("opensky")
-        self.window.set_default_size(600, 600)
+        self.window.set_default_size(400, 640)
         self.window.set_decorated(False)
         self.window.connect("close-request", self.close)
         self.window.connect("notify::is-active", self.track_focus)
@@ -114,9 +115,9 @@ class Panel:
             item.set_wrap_mode(2)
             return item
 
-        header = Gtk.Box(spacing=5, margin_start=24, margin_end=14, margin_top=12)
+        header = Gtk.Box(spacing=6, margin_start=16, margin_end=10, margin_top=10)
         logo = Gtk.Image.new_from_file(str(ROOT / "opensky.svg"))
-        logo.set_pixel_size(28)
+        logo.set_pixel_size(18)
         header.append(logo)
         header.append(label("OpenSky", "name"))
         self.state = label("Mic off", "status")
@@ -125,7 +126,7 @@ class Panel:
         header.append(self.state)
         self.history_button = icon("document-open-recent-symbolic", "Recent tasks", self.history)
         header.append(self.history_button)
-        self.access_settings = icon("preferences-system-symbolic", "Sharing permissions", self.permissions_dialog)
+        self.access_settings = icon("emblem-system-symbolic", "Settings", self.open_settings)
         header.append(self.access_settings)
         self.release = button("End sharing", self.end_access)
         self.release.set_visible(False)
@@ -141,14 +142,14 @@ class Panel:
         self.drive_line = centered("", "model-line")
         model_box.append(self.speech_line)
         model_box.append(self.drive_line)
-        col.append(model_box)
+        self.model_box = model_box  # shown inside "Models and engine"
 
-        middle = Gtk.Box(orientation=vertical, spacing=14, vexpand=True, valign=center,
-                         margin_start=32, margin_end=32)
+        middle = Gtk.Box(orientation=vertical, spacing=8, vexpand=True, valign=center,
+                         margin_start=16, margin_end=16)
         wave = Gtk.Box(spacing=5, halign=center, margin_bottom=10)
         self.bars = []
-        for height in (16, 35, 56, 38, 49, 28, 14):
-            bar = Gtk.Box(valign=center, width_request=7, height_request=height)
+        for height in (8, 18, 28, 19, 24, 14, 7):
+            bar = Gtk.Box(valign=center, width_request=5, height_request=height)
             bar.add_css_class("wave")
             self.bars.append((bar, height))
             wave.append(bar)
@@ -164,7 +165,7 @@ class Panel:
         self.heard.set_ellipsize(3)
         middle.append(self.heard)
         col.append(middle)
-        self.activity = Gtk.Box(orientation=vertical, spacing=12, margin_start=30, margin_end=30)
+        self.activity = Gtk.Box(orientation=vertical, spacing=12, margin_start=16, margin_end=16)
         self.activity.add_css_class("tray")
         self.command_label = centered("", "heading")
         self.command_label.set_lines(2)
@@ -192,12 +193,58 @@ class Panel:
         controls.append(self.pause_button)
         self.activity.append(controls)
         col.append(self.activity)
-        self.options = Gtk.Box(orientation=vertical, spacing=8, margin_start=32, margin_end=32)
+        self.options = Gtk.Box(orientation=vertical, spacing=10, margin_start=16, margin_end=16)
         self.options.add_css_class("mode-controls")
-        row = Gtk.Box(spacing=8)
+        # Freefall's popover order under the ask field: the talk hint, the mode switch, the
+        # microphone, then everything about models folded away.
+        self.talk_hint = label("Hold Super+Alt+Space to talk from any app  ·  F8 hands-free", "hint")
+        self.options.append(self.talk_hint)
         self.mode = Gtk.DropDown.new_from_strings(["Drive", "Guide", "Dry Run", "Background", "Offline demo"])
         self.mode.set_tooltip_text("Choose how OpenSky handles the task")
-        row.append(self.mode)
+        modes = Gtk.Box(homogeneous=True)
+        modes.add_css_class("segmented")
+        self.mode_buttons = []
+        group = None
+        for index, (title, tip) in enumerate((
+                ("Drive", "OpenSky does the task on your screen"),
+                ("Guide", "OpenSky shows you where, and never clicks"),
+                ("Dry Run", "Plan the steps without acting"),
+                ("Background", "Work in one supported app in the background"),
+                ("Demo", "Try the interface without sharing your screen"))):
+            toggle = Gtk.ToggleButton(label=title, tooltip_text=tip)
+            if group:
+                toggle.set_group(group)
+            group = group or toggle
+            toggle.connect("toggled", lambda button, n=index: button.get_active()
+                           and self.mode.get_selected() != n and self.mode.set_selected(n))
+            modes.append(toggle)
+            self.mode_buttons.append(toggle)
+        self.mode_buttons[0].set_active(True)
+        self.mode.connect("notify::selected", lambda *_: self.mode_buttons[self.mode.get_selected()].set_active(True))
+        self.options.append(modes)
+        self.modes = modes
+        self.mic_row = Gtk.Box(spacing=8)
+        self.mic_row.add_css_class("mic-row")
+        mic_icon = Gtk.Image.new_from_icon_name("audio-input-microphone-symbolic")
+        self.mic_row.append(mic_icon)
+        self.mic = Gtk.DropDown(hexpand=True)
+        self.mic.set_tooltip_text("Microphone OpenSky listens with")
+        self.mic.connect("notify::selected", self.choose_mic)
+        self.mic_row.append(self.mic)
+        self.mic_row.append(icon("view-refresh-symbolic", "Refresh microphones", self.refresh))
+        self.options.append(self.mic_row)
+        self.mic_note = label("", "hint")
+        self.mic_note.set_visible(False)
+        self.options.append(self.mic_note)
+        quick = Gtk.Box(spacing=8, homogeneous=True)
+        self.quick_row = quick
+        self.options.append(quick)
+        more = Gtk.Expander(label="Models and engine")
+        more.add_css_class("more")
+        self.more = Gtk.Box(orientation=vertical, spacing=8, margin_top=8)
+        more.set_child(self.more)
+        self.options.append(more)
+        row = Gtk.Box(spacing=8)
         self.vendor = Gtk.DropDown.new_from_strings(["ChatGPT", "OpenAI", "Anthropic", "Gemini",
                                                     "OpenRouter", "Ollama", "LM Studio", "vLLM",
                                                     "Compatible API", "DeepSeek"])
@@ -212,30 +259,30 @@ class Panel:
         self.model_picker.connect("notify::selected", self.select_model)
         self.model_refresh = button("Refresh models", self.refresh_models)
         self.connect_button = button("Connect desktop", self.request_access)
-        row.append(self.connect_button)
+        quick.append(self.connect_button)
         self.talk_button = button("Set up voice", self.voice_setup)
         row.append(self.talk_button)
         self.online_button = button("Hands-free", self.online_setup)
         self.online_button.set_tooltip_text("Talk to OpenSky continuously (F8)")
-        row.append(self.online_button)
-        self.options.append(row)
+        quick.append(self.online_button)
+        self.more.append(self.model_box)
+        self.more.append(row)
         model_row = Gtk.Box(spacing=8)
         model_row.append(self.model_picker)
         model_row.append(self.model_refresh)
-        self.options.append(model_row)
+        self.more.append(model_row)
         self.voice_status = Gtk.Label(xalign=0, wrap=True, visible=False)
         self.voice_status.add_css_class("dim-label")
         self.voice_status.add_css_class("model-status")
         self.voice_choice = self.model_choice_row("Voice", "voice")
-        self.options.append(self.voice_choice)
-        self.options.append(self.voice_status)
+        self.more.append(self.voice_choice)
+        self.more.append(self.voice_status)
         self.voice_detail()
         self.drive_choice = self.model_choice_row("Planner", "drive")
-        self.options.append(self.drive_choice)
+        self.more.append(self.drive_choice)
         engine_row = Gtk.Box(spacing=8)
-        engine_row.append(label("Drive engine"))
-        self.engine_picker = Gtk.DropDown.new_from_strings(["Fast (Freefall brain, live screen)",
-                                                            "Classic (Codex, one screenshot per step)"])
+        engine_row.append(label("Engine"))
+        self.engine_picker = Gtk.DropDown.new_from_strings(["Fast (live screen)", "Classic (Codex)"])
         self.engine_picker.set_hexpand(True)
         self.engine_picker.set_selected(0 if fastdrive.settings()["engine"] == "fast" else 1)
         self.engine_picker.set_tooltip_text("Fast streams changed frames to a local planner and acts in under a "
@@ -243,17 +290,17 @@ class Panel:
         self.engine_picker.connect("notify::selected", self.set_engine)
         engine_row.append(self.engine_picker)
         engine_row.append(button("Settings…", self.open_settings))
-        self.options.append(engine_row)
+        self.more.append(engine_row)
         self.downloading = None
-        self.automic = Gtk.CheckButton(label="Listen when OpenSky opens and run spoken commands")
+        self.automic = Gtk.CheckButton(label="Listen when OpenSky opens")
+        self.automic.set_tooltip_text("Start hands-free listening each time OpenSky opens and run spoken commands")
         self.automic.set_active(permissions.auto_listen())
         self.automic.connect("toggled", self.set_automic)
-        self.options.append(self.automic)
+        self.more.append(self.automic)
         self.target = Gtk.Entry(placeholder_text="Optional private window · app name or pid:1234")
-        self.options.append(self.target)
-        col.append(self.options)
+        self.more.append(self.target)
 
-        self.text_panel = Gtk.Box(spacing=4, margin_start=32, margin_end=32)
+        self.text_panel = Gtk.Box(spacing=4, margin_start=16, margin_end=16)
         self.text_panel.add_css_class("composer")
         self.entry = Gtk.Entry(placeholder_text="Ask OpenSky to do something…", hexpand=True)
         self.send = icon("go-up-symbolic", "Send task", self.send_text, "send")
@@ -264,15 +311,13 @@ class Panel:
         self.mic_button = icon("audio-input-microphone-symbolic", "Voice control", self.voice_setup)
         self.text_panel.append(self.mic_button)
         self.text_panel.append(self.send)
-        col.append(self.text_panel)
+        # Ask field first, right under the header, as in Freefall's popover.
+        col.insert_child_after(self.text_panel, handle)
+        col.insert_child_after(self.options, self.text_panel)
 
-        self.tray = Gtk.Box(orientation=vertical, spacing=12, margin_start=28, margin_end=28)
+        self.tray = Gtk.Box(orientation=vertical, spacing=12, margin_start=16, margin_end=16)
         self.tray.add_css_class("tray")
-        self.inputs = Gtk.Box(spacing=8)
-        self.mic = Gtk.DropDown(hexpand=True)
-        self.inputs.append(self.mic)
-        self.inputs.append(icon("view-refresh-symbolic", "Refresh microphones", self.refresh))
-        self.tray.append(self.inputs)
+        self.inputs = Gtk.Box(spacing=8)  # the microphone now lives on the main screen (mic_row)
         self.language = Gtk.DropDown.new_from_strings(list(LANGUAGES))
         self.language.connect("notify::selected", self.language_changed)
         self.tray.append(self.language)
@@ -311,6 +356,8 @@ class Panel:
             field.connect("changed", lambda *_: self.memory.clear())
         self.select_mode()
         self.text_panel.bind_property("visible", self.history_button, "visible", GObject.BindingFlags.SYNC_CREATE)
+        for widget in (self.inputs, self.text_panel):
+            widget.connect("notify::visible", self.place_mic)
 
     def set_automic(self, control):
         try:
@@ -331,6 +378,9 @@ class Panel:
         return False
 
     def track_focus(self, *_):
+        if (self.window.is_active() and not self.job and self.online_request is None
+                and self.current is None and not self.dictation):
+            self.refresh()  # a microphone plugged in while away shows up
         if self.job and not isinstance(self.job, LinuxJob):
             worker = self.job.worker if isinstance(self.job, VoiceJob) else self.job
             if self.window.is_active():
@@ -1442,7 +1492,7 @@ class Panel:
         self.heard.set_tooltip_text(None)
         self.meter.set_value(0)
         for bar, height in self.bars:
-            bar.set_size_request(7, height)
+            bar.set_size_request(5, height)
         self.task.set_text("")
         self.task.set_visible(False)
         self.disclosure.set_visible(True)
@@ -1456,9 +1506,42 @@ class Panel:
         self.secondary.set_label("Back")
         self.secondary.remove_css_class("destructive-action")
 
+    def place_mic(self, *_):
+        """One picker: on the main screen, or at the top of the voice screen while that is open."""
+        in_tray = self.inputs.get_visible() and not self.text_panel.get_visible()
+        target = self.tray if in_tray else self.options
+        parent = self.mic_row.get_parent()
+        if parent is target:
+            return
+        if parent:
+            parent.remove(self.mic_row)
+        if in_tray:
+            self.tray.prepend(self.mic_row)
+        else:
+            self.options.insert_child_after(self.mic_row, self.modes)
+
+    def choose_mic(self, *_):
+        """Remember the chosen input for every voice path (hands-free, quick voice, hold-to-talk)."""
+        selected = self.mic.get_selected()
+        if getattr(self, "refreshing_mics", False) or not 0 <= selected < len(self.devices):
+            return
+        device = self.devices[selected]
+        with suppress(OSError):
+            folder = permissions.private_dir(permissions.root())
+            (folder / "microphone").write_text(device)
+        busy = self.online_request is not None or self.current is not None or self.dictation
+        self.mic_note.set_text("Used the next time the microphone starts." if busy else "")
+        self.mic_note.set_visible(bool(busy))
+
+    def saved_mic(self):
+        try:
+            return (permissions.root() / "microphone").read_text().strip()
+        except OSError:
+            return ""
+
     def refresh(self):
         selected = self.mic.get_selected()
-        previous = self.devices[selected] if selected < len(self.devices) else None
+        previous = self.devices[selected] if selected < len(self.devices) else self.saved_mic() or None
         self.devices = []
         try:
             info = microphones()
@@ -1469,10 +1552,14 @@ class Panel:
                 "digital microphone" not in info[name]["description"].lower()))
             if not self.devices:
                 raise RuntimeError("No input found. Connect a microphone and press Refresh.")
-            names = [info[k]["description"] + (" (muted)" if info[k]["mute"] else "")
-                     for k in self.devices]
-            self.mic.set_model(Gtk.StringList.new(names))
-            self.mic.set_selected(self.devices.index(previous) if previous in self.devices else 0)
+            names = [info[k]["description"] + (" (system default)" if k == default else "")
+                     + (" (muted)" if info[k]["mute"] else "") for k in self.devices]
+            self.refreshing_mics = True
+            try:
+                self.mic.set_model(Gtk.StringList.new(names))
+                self.mic.set_selected(self.devices.index(previous) if previous in self.devices else 0)
+            finally:
+                self.refreshing_mics = False
         except (ValueError, RuntimeError) as error:
             self.devices = []
             self.mic.set_model(None)
@@ -2070,7 +2157,7 @@ class Panel:
                 self.overlay.partial(partial.replace("[unk]", "…"))
             self.meter.set_value(peak)
             for bar, height in self.bars:
-                bar.set_size_request(7, int(height * (0.65 + peak)))
+                bar.set_size_request(5, int(height * (0.65 + peak)))
             self.heard.set_text(partial.replace("[unk]", "…") or "Listening for speech…")
         else:
             if (event == "listening" and not run.quick and self.bar and self.bar.ready

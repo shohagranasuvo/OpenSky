@@ -381,6 +381,42 @@ class SettingsPages(unittest.TestCase):
             self.assertFalse(sw.codex_status()[0])
 
 
+class MicrophoneChoice(unittest.TestCase):
+    """The microphone picker on the main screen: saved, restored, used everywhere."""
+    def test_choice_is_saved_and_restored_after_restart(self):
+        import os, tempfile
+        from unittest.mock import Mock, patch
+        from voice_window import Panel
+        inputs = {"alsa.digital": {"description": "Digital Microphone", "mute": False},
+                  "bluez.headset": {"description": "Headset", "mute": False}}
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"XDG_STATE_HOME": home}), \
+                patch("voice_window.microphones", return_value=inputs), \
+                patch("voice_window.pulse", return_value="alsa.digital"):
+            panel = Mock(devices=list(inputs), online_request=None, current=None, dictation=None,
+                         refreshing_mics=False)
+            panel.mic.get_selected.return_value = 1
+            Panel.choose_mic(panel)                       # the user picks the headset
+            fresh = Mock(devices=[], refreshing_mics=False)
+            fresh.mic.get_selected.return_value = 0
+            fresh.saved_mic = lambda: Panel.saved_mic(fresh)
+            Panel.refresh(fresh)                          # OpenSky opens again
+            self.assertEqual(fresh.devices, ["alsa.digital", "bluez.headset"])
+            fresh.mic.set_selected.assert_called_with(1)  # the headset, not the default
+            names = fresh.mic.set_model.call_args[0][0]
+            self.assertEqual(names.get_string(0), "Digital Microphone (system default)")
+
+    def test_a_change_while_listening_applies_next_time(self):
+        import os, tempfile
+        from unittest.mock import Mock, patch
+        from voice_window import Panel
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"XDG_STATE_HOME": home}):
+            panel = Mock(devices=["a", "b"], online_request=Mock(), current=None, dictation=None,
+                         refreshing_mics=False)
+            panel.mic.get_selected.return_value = 0
+            Panel.choose_mic(panel)
+            panel.mic_note.set_text.assert_called_with("Used the next time the microphone starts.")
+
+
 class QuitAll(unittest.TestCase):
     """Top bar Quit turns everything off, then exits."""
     def panel(self, busy):

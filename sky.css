@@ -1,28 +1,73 @@
-window.sky { background: #d8e1ef url("sky.png") center / cover no-repeat; color: #192d49; }
-.sky label { color: #192d49; }
-.sky .name { font-size:17px; font-weight:700; }
-.sky .hero { font-size:31px; font-weight:600; letter-spacing:-1px; }
-.sky .note { font-size:14px; color:#394d66; }
-.sky button.flat, .sky button.send { padding:0; min-width:34px; min-height:34px; border-radius:50%; color:#192d49; border:none; box-shadow:none; background:none; }
-.sky button.flat:hover { background:rgba(255,255,255,.48); }
-.sky .composer, .sky .tray { background:rgba(255,255,255,.91); padding:9px; border:1px solid rgba(255,255,255,.85); border-radius:36px; box-shadow:0 6px 24px rgba(65,49,61,.13); }
-.sky .composer entry { background:transparent; border:0; padding:0 10px; color:#18283e; caret-color:#18283e; font-size:16px; box-shadow:none; outline:none; }
-.sky .composer:focus-within { border-color: rgba(50,78,123,.42); }
-.sky entry placeholder { color:#617089; }
-.sky .composer button { min-width:44px; min-height:44px; }
-.sky .composer button.flat:hover { background:#e8eff8; }
-.sky button.send { background:#1c304c; color:white; }
-.sky button.send:hover { background:#315680; }
-.sky button.send:disabled { background:#dde5ef; color:#64748a; }
-.sky .tray { padding:18px; border-radius:22px; }
-.sky .tray button:not(.flat) { border-radius:20px; padding:8px 16px; }
-.sky .tray button label, .sky .tray dropdown label { color:inherit; }
-.sky .tray .suggested-action { background:#1c304c; color:white; }
-.sky .wave { background:#fff; border-radius:6px; box-shadow:0 3px 9px rgba(56,92,137,.13); }
-.sky .status { font-size:13px; color:#423b45; }
-.sky .composer button.send.text-button {border-radius:24px; padding:0 18px;}
-.sky dropdown button, .sky .mode-controls entry, .sky .mode-controls button { border-radius:18px; }
-.sky .mode-controls button label, .sky dropdown label { color:inherit; }
+/* Freefall's popover design on GTK 4: dark surface, canopy orange accents (Theme.swift). */
+window.sky { background: #1D1F26; color: #F3F4F7; }
+.sky label { color: #F3F4F7; }
+.sky .name { font-size: 15px; font-weight: 700; }
+.sky .status { font-size: 12px; color: rgba(243, 244, 247, 0.62); }
+.sky .hero { font-size: 20px; font-weight: 600; letter-spacing: -0.3px; }
+.sky .note { font-size: 13px; color: rgba(243, 244, 247, 0.70); }
+.sky .hint { font-size: 11.5px; color: rgba(243, 244, 247, 0.55); }
+.sky .heading { font-weight: 700; }
+.sky .dim-label { color: rgba(243, 244, 247, 0.55); }
 
-.sky .model-info { background:rgba(255,255,255,.58); border-radius:16px; padding:9px 12px; }
-.sky .model-line { font-size:13px; color:#253e5b; font-weight:500; }
+/* buttons */
+.sky button { background: rgba(255, 255, 255, 0.07); color: #F3F4F7; border: 1px solid rgba(255, 255, 255, 0.10);
+              border-radius: 9px; box-shadow: none; padding: 5px 12px; }
+.sky button:hover { background: rgba(255, 255, 255, 0.12); }
+.sky button label { color: inherit; }
+.sky button.flat, .sky button.send { padding: 0; min-width: 30px; min-height: 30px; border-radius: 50%;
+              border: none; background: none; color: rgba(243, 244, 247, 0.75); }
+.sky button.flat:hover { background: rgba(255, 255, 255, 0.10); color: #F3F4F7; }
+.sky .suggested-action { background: #FF6233; border-color: #FF6233; color: #ffffff; }
+.sky .suggested-action:hover { background: #FF8F61; }
+.sky .destructive-action { background: #E3365A; border-color: #E3365A; color: #ffffff; }
+
+/* the ask field: sunken, canopy ring when focused */
+.sky .composer { background: #15171C; padding: 4px 4px 4px 8px; border: 1px solid rgba(255, 255, 255, 0.10);
+                 border-radius: 12px; }
+.sky .composer:focus-within { border: 1.5px solid rgba(255, 98, 51, 0.6); }
+.sky .composer entry { background: transparent; border: 0; padding: 0 6px; color: #F3F4F7; caret-color: #FF6233;
+                       font-size: 14px; box-shadow: none; outline: none; min-height: 36px; }
+.sky entry placeholder { color: rgba(243, 244, 247, 0.45); }
+.sky .composer button { min-width: 34px; min-height: 34px; }
+.sky .composer button.flat { color: #FF6233; border: 1.2px solid #FF6233; }
+.sky .composer button.flat:hover { background: rgba(255, 98, 51, 0.15); }
+.sky button.send { background: #FF6233; color: #ffffff; }
+.sky button.send:hover { background: #FF8F61; }
+.sky button.send:disabled { background: rgba(255, 255, 255, 0.08); color: rgba(243, 244, 247, 0.4); }
+
+/* Drive / Guide / … segmented switch */
+.sky .segmented { background: rgba(255, 255, 255, 0.06); border-radius: 9px; padding: 2px; }
+.sky .segmented button { background: none; border: none; border-radius: 7px; padding: 5px 0; font-size: 12.5px;
+                         color: rgba(243, 244, 247, 0.70); }
+.sky .segmented button:hover { color: #F3F4F7; }
+.sky .segmented button:checked { background: #FF6233; color: #ffffff; font-weight: 700; }
+
+/* fields and pickers */
+.sky dropdown > button, .sky entry, .sky combobox button { background: #15171C; color: #F3F4F7;
+              border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 9px; }
+.sky .mic-row image { color: #FF6233; }
+.sky popover contents, .sky popover arrow { background: #23262E; color: #F3F4F7; }
+.sky popover label { color: #F3F4F7; }
+.sky expander title { color: rgba(243, 244, 247, 0.70); }
+.sky checkbutton check { background: #15171C; border: 1px solid rgba(255, 255, 255, 0.25); }
+.sky checkbutton check:checked { background: #FF6233; border-color: #FF6233; }
+
+/* activity, voice tray and model summary */
+.sky .tray { background: rgba(255, 255, 255, 0.04); padding: 14px; border: 1px solid rgba(255, 255, 255, 0.08);
+             border-radius: 12px; }
+.sky .tray .suggested-action { background: #FF6233; color: white; }
+.sky .wave { background: #FF6233; border-radius: 4px; }
+.sky levelbar block.filled { background: #FF6233; }
+.sky levelbar block.empty { background: rgba(255, 255, 255, 0.08); }
+.sky .model-info { background: rgba(255, 255, 255, 0.04); border-radius: 9px; padding: 7px 10px; }
+.sky .model-line { font-size: 12px; color: rgba(243, 244, 247, 0.70); font-weight: 500; }
+.sky scrolledwindow, .sky textview, .sky textview text { background: transparent; color: #F3F4F7; }
+
+/* dropdown lists (the microphone and model pickers): dark rows, canopy for the chosen one */
+.sky popover > contents { background: #23262E; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 10px; padding: 4px; }
+.sky popover listview, .sky popover list, .sky popover scrolledwindow, .sky popover viewport { background: transparent; }
+.sky popover listview > row, .sky popover list > row { background: transparent; color: #F3F4F7; border-radius: 7px; padding: 6px 8px; }
+.sky popover listview > row label, .sky popover list > row label { color: #F3F4F7; }
+.sky popover listview > row:hover, .sky popover list > row:hover { background: rgba(255, 255, 255, 0.08); }
+.sky popover listview > row:selected, .sky popover list > row:selected { background: rgba(255, 98, 51, 0.22); }
+.sky popover image { color: #FF6233; }
