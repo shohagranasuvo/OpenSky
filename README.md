@@ -26,6 +26,14 @@ Drive now runs on the [Freefall](https://github.com/walidboulanouar/freefall) br
 
 Change it under **Drive engine** (Fast or Classic). **API keys…** sets the planner: leave it empty to use your ChatGPT plan through Codex, or enter `vendor:model` and paste a key for Anthropic, OpenAI, Gemini, OpenRouter or DeepSeek. Keys stay in your login keyring. A Claude Pro plan is not an API key. The full roadmap is in [PLAN.md](PLAN.md).
 
+On the Fast engine the overlay follows Freefall's design:
+
+- An orange pointer flies to where the next click or keystroke lands, then fades.
+- A sensitive step asks right there, in a small pill with a countdown, **Skip** and **Now**. No answer in time means no.
+- **Guide** draws on top of your screen instead of acting: boxes, arrows, numbered steps, a pointer with a label and an answer card. It never clicks or types. The drawings fade after a few seconds and never take a click.
+- Hold **Super+Alt+Space** in any app, speak, and let go to send.
+- Click the capsule for the panel: an ask field, a **Drive / Guide** switch, the current task and recent steps.
+
 ## Speed and precise control
 
 Drive sends the current screen with your request, so the planner can act on its first turn instead of first asking to look. It can batch safe steps, such as clicking a field, typing and pressing Enter, into one action with a single result image. OpenSky also lists the active window's accessible controls (buttons, menus, tabs, fields) and activates them exactly by name, an approach adapted from Freefall's element tables. In OpenSky's nested-desktop benchmark this halved task time (88 s to 43 s for four tasks) and fixed misplaced clicks. Accessible control names from the active window are sent to Codex along with the screenshot. Password fields are never listed.

@@ -37,7 +37,7 @@ XML = f"""
 STATES = ("IDLE", "LISTENING", "PROCESSING", "EXECUTING", "SPEAKING", "WAITING_FOR_INPUT",
           "WAITING_FOR_APPROVAL", "PAUSED", "COMPLETED", "ERROR", "DISCONNECTED")
 COMMANDS = ("approve", "reject", "cancel", "stop", "pause", "resume", "mic", "voice",
-            "instruct", "show", "talk")
+            "instruct", "show", "talk", "mode")
 
 # Fixed, user-facing wording for OpenSky's own status labels.
 STATUS = {
@@ -168,7 +168,7 @@ class Hub:
         self.state = {
             "state": "IDLE", "message": "Ready for your next instruction.", "task": "",
             "instruction": "", "response": "", "partial": "", "approval": None,
-            "mic": "off", "level": 0.0, "controlling": False,
+            "mic": "off", "level": 0.0, "controlling": False, "mode": "drive",
             "controls": {"pause": False, "resume": False, "stop": False},
         }
         if connection is None:
@@ -271,7 +271,8 @@ class Hub:
                  "sequence": next(self.sequence), "timestamp": time.time(),
                  "message": message, **fields, "status": self.state["state"],
                  "state": self.state["state"], "controls": self.state["controls"],
-                 "mic": self.state["mic"], "controlling": self.state["controlling"]}
+                 "mic": self.state["mic"], "controlling": self.state["controlling"],
+                 "mode": self.state["mode"]}
         if timeline and message:
             self.timeline.append({"time": event["timestamp"], "type": kind, "message": message})
         self._send(event)
@@ -292,6 +293,10 @@ class Hub:
         if self.decay:
             GLib.source_remove(self.decay)
             self.decay = 0
+
+    def mode_changed(self, mode):
+        """Drive, Guide, … as chosen in OpenSky; the overlay's switch follows it."""
+        self.publish("session.mode", "", timeline=False, mode=mode)
 
     def controls(self, *, pause=False, resume=False, stop=False):
         self.state["controls"] = {"pause": pause, "resume": resume, "stop": stop}

@@ -66,20 +66,28 @@ Known gaps, moved to Phase 2: Freefall asks before Return or spaced text that fo
 `type` in the same turn, because without element tables (`ax.elements`) it cannot know
 focus did not move. Expect about one Approve per task that types and presses Enter.
 
-## Phase 2: Freefall's interface on GNOME
+## Phase 2: Freefall's interface on GNOME (done)
 
-- [ ] Element tables (`ax.elements`, `click #N`, `type #N`) from AT-SPI, so the gate
-      knows planned focus and stops asking before Return after typing.
-- [ ] Compact popover-style panel: ask field, Dry-run / Background / Drive / Guide switch,
-      running task with finished steps, waiting step and Stop.
-- [ ] Companion pointer in the GNOME Shell overlay: shows where the next action lands
-      (`computer.safety.started` targets), flies between steps, states Idle, Listening,
-      Thinking, Working, Paused, Error, Done.
-- [ ] Confirmation pill with countdown, **Cancel** and **Now** (approval still never
-      happens by itself).
-- [ ] Guide drawings: point, circle, arrow, highlight, answer card (`draw` capability).
-- [ ] Hold-to-talk shortcut (configurable) streaming audio to the brain as PCM16 24 kHz,
-      with partial transcripts and early start.
+- [x] Compact popover panel in the GNOME Shell overlay (Freefall's order, width 360):
+      header with status, ask field with a talk button, the talk shortcut, a **Drive /
+      Guide** switch, Task, Now, Answer, Recent, and Pause / Stop.
+- [x] Companion pointer: Freefall's Drop flies (arc, tilt, trail) to where the next action
+      lands (`computer.safety.started` targets), with Working / Thinking / Paused / Error
+      states, then fades. It never takes a click.
+- [x] Confirmation pill at the step, with a countdown, **Skip** and **Now**; no answer in
+      time means no (approval never happens by itself). Cancel stays in the panel.
+- [x] Guide drawings on the Fast engine (`draw` capability): box, highlight, circle,
+      ellipse, line, curved arrow, stroke, pen, marker, numbered steps, labels, text,
+      cards, the answer card, `point`, with ids, keep, erase and clear. Lines are read by
+      Freefall's own parser; ink fades after 6 s like Freefall's DrawLayer.
+- [x] Hold-to-talk: hold **Super+Alt+Space** (configurable in the extension's settings)
+      and release to send. Wayland does not report a shortcut's release, so the extension
+      watches the shortcut's modifiers. Pauses while holding do not end the clip.
+      Speech goes through OpenSky's chosen voice model, not the brain's audio stream
+      (that needs a realtime key; it moves to Live mode in Phase 4).
+
+Moved to Phase 4: element tables (`ax.elements`, `click #N`). The brain only accepts them
+with a target app (Private mode), so the known gap from Phase 1 stays until then.
 
 ## Phase 3: Onboarding and settings
 
@@ -93,6 +101,8 @@ focus did not move. Expect about one Approve per task that types and presses Ent
 ## Phase 4: Remaining Freefall features
 
 - [ ] Private mode: capture and act on one app only.
+- [ ] Element tables from AT-SPI in Private mode, so the gate knows planned focus and
+      stops asking before Return after typing.
 - [ ] Per-app notes, memory, history with replay, saved routines.
 - [ ] Six-clock timing logs and a replay table in the app.
 - [ ] Live mode (always-on realtime voice and screen, needs a Gemini or OpenAI key).
@@ -121,3 +131,15 @@ gpt-6.3-astra), `bench/isolated.sh bench/run_drive.py [--engine fast]`, 25 Dec 2
   (four calculator clicks in 0.6 s).
 - In the app the brain starts when OpenSky opens, so the 3.2 s start is not paid per task.
 - Prompts were approved by the benchmark, standing in for the user; see the known gap above.
+
+## Phase 2 results
+
+Nested headless GNOME, 26 Dec 2026.
+
+- Overlay check (`bench/overlay_check.py`): 36/36, including the companion landing on the
+  target and fading, the pill's **Now** reaching OpenSky without opening the panel, ink
+  drawn in its colour and removed by `clear`, hold-to-talk start/end through the virtual
+  keyboard, and the popover's Guide switch.
+- Fast benchmark with a Guide task added: 8/8 in 77.3 s. The Guide task ("Show me where
+  the equals button is") answered and pointed at the button in 7.5 s and sent no input.
+- Unit tests: 211 (6 skipped).

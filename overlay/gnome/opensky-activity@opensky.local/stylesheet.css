@@ -70,7 +70,7 @@
 
 /* Expanded panel */
 .opensky-panel {
-  width: 440px;
+  width: 360px;
   border-radius: 18px;
   padding: 14px 16px 12px;
   spacing: 10px;
@@ -193,3 +193,23 @@
     background-color: #FF7246;
 }
 .opensky-confirm-now:hover { background-color: #FF9C73; }
+
+/* Freefall's popover layout: header, ask field, talk hint, Drive / Guide switch. */
+.opensky-pop-header { spacing: 8px; }
+.opensky-pop-title { font-size: 11pt; font-weight: bold; color: #F3F4F7; }
+.opensky-pop-status { font-size: 8.5pt; color: rgba(243, 244, 247, 0.62); }
+.opensky-pop-dot { width: 6px; height: 6px; border-radius: 3px; background-color: #1FA971; }
+.opensky-pop-dot.state-processing, .opensky-pop-dot.state-executing, .opensky-pop-dot.state-listening,
+.opensky-pop-dot.state-speaking { background-color: #FF6233; }
+.opensky-pop-dot.state-waiting_for_approval, .opensky-pop-dot.state-waiting_for_input,
+.opensky-pop-dot.state-paused { background-color: #F2A600; }
+.opensky-pop-dot.state-error { background-color: #E3365A; }
+.opensky-pop-dot.state-disconnected { background-color: rgba(243, 244, 247, 0.35); }
+.opensky-input-row .opensky-entry:focus { border: 1.5px solid rgba(255, 98, 51, 0.6); }
+.opensky-ask-mic { border-radius: 14px; border: 1.2px solid #FF6233; color: #FF6233; padding: 5px; }
+.opensky-ask-mic.live { background-color: #FF6233; color: #ffffff; }
+.opensky-talk-hint { font-size: 8.5pt; color: rgba(243, 244, 247, 0.55); }
+.opensky-mode-row { spacing: 0; border-radius: 9px; padding: 2px; background-color: rgba(255, 255, 255, 0.06); }
+.opensky-mode-button { border-radius: 7px; padding: 5px 0; font-size: 9.5pt; color: rgba(243, 244, 247, 0.7); }
+.opensky-mode-button:hover { color: #F3F4F7; }
+.opensky-mode-button.checked { background-color: rgba(255, 98, 51, 0.92); color: #ffffff; font-weight: bold; }

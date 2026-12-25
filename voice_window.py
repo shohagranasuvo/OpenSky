@@ -302,6 +302,7 @@ class Panel:
         self.text_panel.bind_property("visible", self.options, "visible", GObject.BindingFlags.SYNC_CREATE)
         self.mode.connect("notify::selected", self.select_mode)
         self.mode.connect("notify::selected", lambda *_: self.memory.clear())
+        self.mode.connect("notify::selected", lambda *_: self.overlay.mode_changed(MODES[self.mode.get_selected()]))
         self.vendor.connect("notify::selected", lambda *_: self.memory.clear())
         for field in (self.provider, self.target):
             field.connect("changed", lambda *_: self.memory.clear())
@@ -2211,6 +2212,8 @@ class Panel:
             return self.overlay_mic(toggle=action == "mic")
         if action == "talk":
             return self.overlay_talk(argument)
+        if action == "mode":
+            return self.overlay_mode(argument)
         return False, "Unknown command."
 
     def answer_approval(self, request, action):
@@ -2341,6 +2344,16 @@ class Panel:
         if self.online_request is None:
             return False, self.message.get_text() or "Voice could not start."
         return True, "Starting the microphone…"
+
+    def overlay_mode(self, mode):
+        """The overlay's Drive / Guide switch."""
+        if mode not in ("drive", "guide"):
+            return False, "Unknown mode."
+        if self.job or self.online_request is not None or self.current is not None:
+            return False, "Finish or stop the current task first."
+        self.mode.set_selected(MODES.index(mode))
+        return True, "Guide: OpenSky shows you where, and never clicks." if mode == "guide" else \
+            "Drive: OpenSky does the task for you."
 
     def overlay_talk(self, phase):
         """Hold-to-talk from the overlay shortcut: start on press, send on release (Freefall's

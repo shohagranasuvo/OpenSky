@@ -282,6 +282,26 @@ class HoldToTalk(unittest.TestCase):
         self.assertFalse(Panel.overlay_talk(panel, "end")[0])
 
 
+class OverlayMode(unittest.TestCase):
+    """The overlay's Drive / Guide switch."""
+    def test_switches_when_idle_and_refuses_mid_task(self):
+        from unittest.mock import Mock
+        from voice_window import Panel
+        panel = Mock(job=None, online_request=None, current=None)
+        self.assertTrue(Panel.overlay_mode(panel, "guide")[0])
+        panel.mode.set_selected.assert_called_once_with(1)
+        self.assertFalse(Panel.overlay_mode(panel, "demo")[0])
+        panel = Mock(online_request=None, current=None)
+        self.assertFalse(Panel.overlay_mode(panel, "drive")[0])
+        panel.mode.set_selected.assert_not_called()
+
+    def test_hub_publishes_the_mode(self):
+        import activity
+        hub = activity.Hub(None, lambda *a: (True, ""))
+        hub.mode_changed("guide")
+        self.assertEqual(hub.snapshot()["mode"], "guide")
+
+
 class QuitAll(unittest.TestCase):
     """Top bar Quit turns everything off, then exits."""
     def panel(self, busy):
