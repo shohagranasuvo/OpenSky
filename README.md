@@ -189,7 +189,7 @@ Quick voice supports app and site launches, pause and stop. Use **Desktop + micr
 
 ## Permissions and privacy
 
-**Approve Drive once.** Choose one screen and allow keyboard and pointer control in Ubuntu. After a successful or paused task, OpenSky keeps the connection open while the sharing indicator is visible. The previous task's input channel, activity watcher and text recognition stop. Starting another task requires a new screen check. A running task has no time limit; between tasks the connection ends after 5 idle minutes.
+**Approve Drive once.** Choose one screen and allow keyboard and pointer control in Ubuntu. After a successful or paused task, OpenSky keeps the connection open while the sharing indicator is visible. The previous task's input channel, activity watcher and text recognition stop. Starting another task requires a new screen check. A running task has no time limit; between tasks the connection ends after 5 idle minutes. It also ends when you end sharing, change modes, lock the desktop or exit.
 
 **End sharing** and **Ctrl+Alt+X** stop current access. For a different monitor or a clean start, use the settings icon → **Sharing permissions** → **Forget permissions**. This closes idle sharing and deletes saved OpenSky grants, including Freefall recipient choices. It does not change unrelated system permissions.
 
