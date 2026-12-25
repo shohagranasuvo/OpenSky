@@ -2295,6 +2295,15 @@ class Panel:
             return False, self.message.get_text() or "Voice could not start."
         return True, "Starting the microphone…"
 
+    def run_saved(self, task, mode="drive"):
+        """Run a request again from History or a routine: planned afresh on today's screen."""
+        if self.job or self.requesting or self.current is not None or self.online_request is not None:
+            return False, "Finish or stop the current task first."
+        if mode in ("drive", "guide"):
+            self.mode.set_selected(MODES.index(mode))
+        self.start_job(task)
+        return True, ""
+
     def overlay_mode(self, mode):
         """The overlay's Drive / Guide switch."""
         if mode not in ("drive", "guide"):

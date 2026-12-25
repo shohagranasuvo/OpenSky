@@ -34,7 +34,11 @@ On the Fast engine the overlay follows Freefall's design:
 - Hold **Super+Alt+Space** in any app, speak, and let go to send.
 - Click the capsule for the panel: an ask field, a **Drive / Guide** switch, the current task and recent steps.
 
-The first time OpenSky opens after this update, a short setup asks which planner to use, explains screen sharing, tests the microphone and starts the planner once. **Settings…** (next to Drive engine) holds Models, Voice (spoken replies, off by default and made on this computer), Shortcuts, Privacy and Planner status with a restart button.
+The first time OpenSky opens after this update, a short setup asks which planner to use, explains screen sharing, tests the microphone and starts the planner once. **Settings…** (next to Drive engine) holds Models, Voice (spoken replies, off by default and made on this computer), Shortcuts, App notes, History, Privacy and Planner status with a restart button.
+
+- **Private mode** (Settings > Privacy) keeps OpenSky to the app in front when a task starts. Everything else on screen, including windows on top of it, is blacked out before a frame leaves your computer. Clicks and keys stay in that app.
+- **App notes** are short instructions for one app, such as "write in British English". They are used only while that app is in front.
+- **History** lists recent tasks with each step's timings, plus **Run again** and saved **routines**.
 
 ## Speed and precise control
 

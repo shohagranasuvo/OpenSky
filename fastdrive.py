@@ -138,6 +138,78 @@ def provider_spec(drive_model=""):
     return DEFAULT_PROVIDER + (drive_model if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", drive_model or "") else "")
 
 
+# ---------------------------------------------------------------- history and routines
+
+HISTORY_TASKS = 50
+HISTORY_STEPS = 60
+CLOCK_KEYS = ("obs", "net", "inf", "disp", "app", "fb")   # Freefall's six clocks, in ms
+
+
+def _history_path():
+    return permissions.root() / "fast-history.json"
+
+
+def history():
+    """{"tasks": newest first, "routines": [...]}. Stored only on this computer (0600)."""
+    try:
+        data = json.loads(_history_path().read_text())
+    except (OSError, ValueError):
+        data = {}
+    tasks = [t for t in data.get("tasks", []) if isinstance(t, dict) and isinstance(t.get("task"), str)]
+    routines = [r for r in data.get("routines", []) if isinstance(r, dict) and isinstance(r.get("name"), str)
+                and isinstance(r.get("task"), str)]
+    return {"tasks": tasks[:HISTORY_TASKS], "routines": routines[:32]}
+
+
+def _save_history(data):
+    folder = permissions.private_dir(permissions.root())
+    with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as out:
+        out.write(json.dumps(data, ensure_ascii=False))
+        os.fchmod(out.fileno(), 0o600)
+    os.replace(out.name, folder / "fast-history.json")
+
+
+def public_line(line):
+    """A command line as history keeps it: typed text is replaced by its length."""
+    line = str(line)[:120]
+    try:
+        parts = tokens(line)
+    except LineError:
+        return line
+    if parts and parts[0].lower() == "type":
+        text = " ".join(parts[1:])
+        return f"type … ({len(text)} characters)"
+    return line
+
+
+def record_task(entry):
+    data = history()
+    data["tasks"] = [entry, *data["tasks"]][:HISTORY_TASKS]
+    _save_history(data)
+
+
+def save_routine(name, task, mode="drive"):
+    name, task = " ".join(str(name).split())[:80], str(task).strip()[:2000]
+    if not name or not task or mode not in ("drive", "guide"):
+        raise ValueError("A routine needs a name and a request.")
+    data = history()
+    data["routines"] = [r for r in data["routines"] if r["name"].casefold() != name.casefold()]
+    data["routines"].append({"name": name, "task": task, "mode": mode})
+    _save_history(data)
+
+
+def delete_routine(name):
+    data = history()
+    data["routines"] = [r for r in data["routines"] if r["name"] != name]
+    _save_history(data)
+
+
+def clear_history():
+    data = history()
+    data["tasks"] = []
+    _save_history(data)
+
+
 def model_choices(engine=None):
     """Planner choices for the Models page and onboarding: the ChatGPT plan first, then each
     vendor's default from Freefall's own benchmark picks (`model_picks.json`), with its
@@ -183,6 +255,11 @@ def owner_proof(token, role, nonce):
 
 # ---------------------------------------------------------------- the brain
 
+def notes_dir():
+    """The planner's data folder (per-app notes) inside OpenSky's private state."""
+    return permissions.private_dir(permissions.private_dir(permissions.root()) / "freefall")
+
+
 class Brain:
     """One warm brain per OpenSky run: loopback only, restarted when the planner or keys change."""
     def __init__(self, engine=ENGINE_DIR):
@@ -218,7 +295,8 @@ class Brain:
             # Keys only from the keyring, never inherited by accident. HOME stays real so
             # Codex finds its own sign-in; Freefall never reads Codex credentials itself.
             env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
-            env.update(keys, FREEFALL_OWNER_TOKEN=token, FREEFALL_OWNER_BRAIN=url, PYTHONUNBUFFERED="1")
+            env.update(keys, FREEFALL_OWNER_TOKEN=token, FREEFALL_OWNER_BRAIN=url, PYTHONUNBUFFERED="1",
+                       FREEFALL_DATA_DIR=str(notes_dir()))
             if provider.startswith("chatgpt:") and not env.get("FREEFALL_CODEX_BIN") and (codex := codex_binary()):
                 env["FREEFALL_CODEX_BIN"] = codex
             state = permissions.private_dir(permissions.root())
@@ -641,6 +719,8 @@ class FastJob(Job):
         self.focus_misses = 0
         self.targets = {}             # cmd_id -> screen point, so a question can be shown at its step
         self.lines = []               # (line, outcome) for diagnostics and history; no screen data
+        self.clocks = {}              # cmd_id -> Freefall's six clocks (ms)
+        self.cmd_index = {}           # cmd_id -> index in self.lines
         self.prompts = 0
 
     def now(self):
@@ -704,6 +784,7 @@ class FastJob(Job):
                 else:
                     session.close()
                 self.desktop = None
+        self.remember()
         if self.cancel.is_set():
             self.emit("stopped", "Task stopped. Completed actions were not undone.")
         elif self.pause.is_set():
@@ -714,6 +795,25 @@ class FastJob(Job):
             self.emit("failed", self.error)
         else:
             self.emit("finished", self.result or "Done.")
+
+    def remember(self):
+        """One history entry: the request, outcome, timings and the lines run (typed text
+        only as its length). Never frames. A failure to save never affects the task."""
+        if not self.lines and not self.result and not self.error:
+            return
+        index = {i: cmd for cmd, i in self.cmd_index.items()}
+        outcome = ("stopped" if self.cancel.is_set() else "paused" if self.pause.is_set()
+                   else "failed" if self.error else "finished")
+        entry = {"at": round(time.time()), "task": self.task[:2000], "mode": self.mode, "outcome": outcome,
+                 "result": (self.error or self.result or "")[:300],
+                 "seconds": round(time.monotonic() - self.t0, 1) if getattr(self, "t0", None) else 0,
+                 "target": (self.target or {}).get("app", "") if getattr(self, "target", None) else "",
+                 "timings": dict(self.timings),
+                 "steps": [{"line": public_line(line), "outcome": outcome_[:60],
+                            "clocks": self.clocks.get(index.get(i, ""), {})}
+                           for i, (line, outcome_) in enumerate(self.lines[:HISTORY_STEPS])]}
+        with suppress(Exception):
+            record_task(entry)
 
     def progress(self, text):
         self.steps.append(text)
@@ -794,9 +894,11 @@ class FastJob(Job):
         """client.state: held keys, consent, and the focused element so the brain's safety
         gate knows what Space or Return would press. Never a field's value."""
         state = {"held": executor.held(), "drive_consent": True}
-        if getattr(self, "target", None):
-            import elements
-            front = elements.frontmost(exclude_pid=os.getpid())
+        # The app in front (its name only): per-app notes apply there, and Private mode
+        # inserts only into the shared app.
+        import elements
+        front = elements.frontmost(exclude_pid=os.getpid())
+        if front or getattr(self, "target", None):
             state["frontmost_app"] = front["app"] if front else ""
         if focus:
             state["ax_focus"] = dict(focus, **({"after_cmd": self.last_cmd} if self.last_cmd else {}))
@@ -857,6 +959,10 @@ class FastJob(Job):
             elif kind == "task.updated":
                 if self.handle_task(data, asked):
                     return
+            elif kind == "clock.report":
+                if isinstance(data.get("cmd_id"), str):
+                    self.clocks[data["cmd_id"]] = {k: round(float(data[k]), 1) for k in CLOCK_KEYS
+                                                   if isinstance(data.get(k), (int, float))}
             elif kind == "say":
                 text = str(data.get("text", ""))[:600]
                 if text:
@@ -918,6 +1024,7 @@ class FastJob(Job):
             self.wait_for_panel()
             self.timings.setdefault("first_action", round(time.monotonic() - asked, 2))
             self.lines.append([str(cmd.get("line", ""))[:120], "…"])
+            self.cmd_index[str(cmd.get("cmd_id", ""))] = len(self.lines) - 1
             try:
                 verb = ((tokens(cmd.get("line", "")) or ["?"])[0]).lower()
             except LineError:

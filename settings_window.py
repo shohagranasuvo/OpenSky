@@ -73,6 +73,17 @@ def overlay_settings():
     return None
 
 
+def app_notes():
+    """Freefall's own per-app notes store, in the planner's data folder. None without the engine."""
+    if fastdrive.freefall_parser(fastdrive.BRAIN.engine) is None:
+        return None
+    try:
+        from freefall.app_notes import AppNotes
+    except ImportError:
+        return None
+    return AppNotes.in_data_dir(fastdrive.notes_dir())
+
+
 def shortcut_problem(accel):
     """None when `accel` is a usable global shortcut, else why not."""
     ok, key, mods = Gtk.accelerator_parse(accel or "")
@@ -171,7 +182,7 @@ class PlannerPicker:
 
 class Settings:
     PAGES = (("models", "Models"), ("voice", "Voice"), ("shortcuts", "Shortcuts"),
-             ("privacy", "Privacy"), ("brain", "Planner"))
+             ("notes", "App notes"), ("history", "History"), ("privacy", "Privacy"), ("brain", "Planner"))
 
     def __init__(self, panel, page="models"):
         self.panel = panel
@@ -186,7 +197,7 @@ class Settings:
         body.append(self.stack)
         self.window.set_child(body)
         builders = {"models": self.models, "voice": self.voice, "shortcuts": self.shortcuts,
-                    "privacy": self.privacy, "brain": self.brain}
+                    "notes": self.notes, "history": self.history, "privacy": self.privacy, "brain": self.brain}
         for name, title in self.PAGES:
             content = column(12)
             for side in ("top", "bottom", "start", "end"):
@@ -399,6 +410,192 @@ class Settings:
         page.append(self.shortcut_info)
         page.append(text("Ctrl+Alt+X always stops OpenSky. It is a system shortcut that ./install.sh sets."))
 
+    # ---- App notes ---------------------------------------------------------------------
+    def notes(self, page):
+        page.append(text("App notes", "heading"))
+        page.append(text("Short instructions the planner follows in one app only, for example "
+                         "“Text Editor: write in British English”. They reach the model only while that "
+                         "app is in front, never change the safety rules, and stay on this computer. Up to "
+                         "10 apps, 5 notes each."))
+        store = app_notes()
+        if store is None:
+            page.append(text("Needs the Freefall engine (./install-engine.sh)."))
+            return
+        row = Gtk.Box(spacing=8)
+        running = sorted({w["app"] for w in __import__("elements").windows()[0] if w["app"]})
+        self.note_app = Gtk.ComboBoxText.new_with_entry()
+        for name in running:
+            self.note_app.append_text(name)
+        self.note_app.get_child().set_placeholder_text("App name, as GNOME shows it")
+        self.note_line = Gtk.Entry(placeholder_text="The note", hexpand=True)
+        row.append(self.note_app)
+        row.append(self.note_line)
+        row.append(action("Add", self.add_note, "suggested-action"))
+        page.append(row)
+        self.notes_info = text("")
+        page.append(self.notes_info)
+        self.notes_list = column(6)
+        page.append(self.notes_list)
+        self.show_notes()
+
+    def show_notes(self):
+        child = self.notes_list.get_first_child()
+        while child:
+            self.notes_list.remove(child)
+            child = self.notes_list.get_first_child()
+        store = app_notes()
+        try:
+            notes = store.all() if store else {}
+        except Exception as exc:
+            self.notes_info.set_text(str(exc)[:200])
+            return
+        if not notes:
+            self.notes_list.append(text("No notes yet.", "dim-label"))
+        for app, lines in notes.items():
+            head = Gtk.Box(spacing=8)
+            head.append(text(app, "heading", wrap=False))
+            head.append(Gtk.Box(hexpand=True))
+            head.append(action("Remove", lambda a=app: (store.remove(a), self.show_notes())))
+            self.notes_list.append(head)
+            for line in lines:
+                self.notes_list.append(text(f"• {line}"))
+
+    def add_note(self):
+        store = app_notes()
+        app = self.note_app.get_child().get_text().strip()
+        line = self.note_line.get_text().strip()
+        try:
+            stored, _ = store.add(app, line)
+        except Exception as exc:  # AppNotesError: limits, empty text, duplicates
+            self.notes_info.set_text(str(exc)[:200])
+            return
+        self.note_line.set_text("")
+        self.notes_info.set_text(f"Saved for {stored}. Used from the next task.")
+        self.show_notes()
+
+    # ---- History and routines ----------------------------------------------------------
+    def history(self, page):
+        page.append(text("Routines", "heading"))
+        page.append(text("Saved requests you run by name. Each run is planned again on the current "
+                         "screen, so it adapts when the app changed."))
+        self.routine_list = column(6)
+        page.append(self.routine_list)
+        page.append(text("Recent tasks", "heading"))
+        self.task_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self.task_list.add_css_class("boxed-list")
+        self.task_list.connect("row-selected", self.show_task)
+        page.append(self.task_list)
+        self.task_detail = column(6)
+        page.append(self.task_detail)
+        buttons = Gtk.Box(spacing=8)
+        self.routine_name = Gtk.Entry(placeholder_text="Routine name", hexpand=True)
+        buttons.append(self.routine_name)
+        buttons.append(action("Save as routine", self.save_routine))
+        buttons.append(action("Run again", self.run_selected, "suggested-action"))
+        buttons.append(action("Clear history", self.clear_history, "destructive-action"))
+        page.append(buttons)
+        self.history_info = text("")
+        page.append(self.history_info)
+        self.show_history()
+
+    def show_history(self):
+        data = fastdrive.history()
+        self.tasks = data["tasks"]
+        for box in (self.routine_list,):
+            child = box.get_first_child()
+            while child:
+                box.remove(child)
+                child = box.get_first_child()
+        if not data["routines"]:
+            self.routine_list.append(text("No routines yet. Pick a task below and save it.", "dim-label"))
+        for routine in data["routines"]:
+            row = Gtk.Box(spacing=8)
+            row.append(text(f"{routine['name']}  ·  {routine['task'][:70]}", wrap=False))
+            row.append(Gtk.Box(hexpand=True))
+            row.append(action("Run", lambda r=routine: self.run(r["task"], r.get("mode", "drive"))))
+            row.append(action("Delete", lambda r=routine: (fastdrive.delete_routine(r["name"]), self.show_history())))
+            self.routine_list.append(row)
+        self.task_list.remove_all()
+        for task in self.tasks:
+            when = time.strftime("%d %b %H:%M", time.localtime(task.get("at", 0)))
+            title = f"{when}   {task.get('outcome', '')}   {task.get('seconds', 0)} s   {task['task'][:60]}"
+            self.task_list.append(text(title, wrap=False))
+        if not self.tasks:
+            self.task_list.append(text("No Fast Drive tasks yet.", "dim-label"))
+
+    def selected_task(self):
+        row = self.task_list.get_selected_row()
+        index = row.get_index() if row else -1
+        return self.tasks[index] if 0 <= index < len(self.tasks) else None
+
+    def show_task(self, *_):
+        child = self.task_detail.get_first_child()
+        while child:
+            self.task_detail.remove(child)
+            child = self.task_detail.get_first_child()
+        task = self.selected_task()
+        if not task:
+            return
+        self.task_detail.append(text(task["task"], "heading"))
+        where = f"  ·  Private: {task['target']}" if task.get("target") else ""
+        self.task_detail.append(text(f"{task.get('mode', 'drive').title()}{where}  ·  {task.get('result', '')}"))
+        timings = task.get("timings") or {}
+        if timings:
+            self.task_detail.append(text("  ·  ".join(f"{k.replace('_', ' ')} {v} s" for k, v in timings.items()),
+                                         "dim-label"))
+        grid = Gtk.Grid(column_spacing=12, row_spacing=4)
+        heads = ("Step", "Result") + tuple(fastdrive.CLOCK_KEYS)
+        tips = {"obs": "frame age", "net": "network", "inf": "model", "disp": "dispatch",
+                "app": "app response", "fb": "feedback"}
+        for column_index, head in enumerate(heads):
+            label = text(head, "dim-label", wrap=False)
+            if head in tips:
+                label.set_tooltip_text(tips[head] + " (ms)")
+            grid.attach(label, column_index, 0, 1, 1)
+        for row_index, step in enumerate(task.get("steps", []), 1):
+            grid.attach(text(step.get("line", "")[:48], wrap=False, selectable=True), 0, row_index, 1, 1)
+            grid.attach(text(step.get("outcome", ""), wrap=False), 1, row_index, 1, 1)
+            clocks = step.get("clocks") or {}
+            for k, key in enumerate(fastdrive.CLOCK_KEYS):
+                value = clocks.get(key)
+                grid.attach(text("—" if value is None else f"{value:.0f}", wrap=False), 2 + k, row_index, 1, 1)
+        self.task_detail.append(grid)
+
+    def run(self, task, mode):
+        runner = getattr(self.panel, "run_saved", None)
+        ok, message = runner(task, mode) if runner else (False, "Open OpenSky first.")
+        self.history_info.set_text(message or "Started.")
+        if ok:
+            self.window.close()
+
+    def run_selected(self):
+        task = self.selected_task()
+        if not task:
+            self.history_info.set_text("Pick a task first.")
+            return
+        self.run(task["task"], task.get("mode", "drive"))
+
+    def save_routine(self):
+        task = self.selected_task()
+        if not task:
+            self.history_info.set_text("Pick a task first.")
+            return
+        try:
+            fastdrive.save_routine(self.routine_name.get_text() or task["task"][:40], task["task"],
+                                   task.get("mode", "drive"))
+        except (OSError, ValueError) as exc:
+            self.history_info.set_text(str(exc))
+            return
+        self.routine_name.set_text("")
+        self.history_info.set_text("Routine saved.")
+        self.show_history()
+
+    def clear_history(self):
+        fastdrive.clear_history()
+        self.show_history()
+        self.show_task()
+        self.history_info.set_text("History cleared. Routines are kept.")
+
     # ---- Privacy -----------------------------------------------------------------------
     def privacy(self, page):
         page.append(text("Private mode", "heading"))
@@ -422,7 +619,9 @@ class Settings:
                 "• The planner listens on 127.0.0.1 only and serves only this OpenSky, proven by a "
                 "secret made for each run.",
                 "• Sensitive steps (sending, deleting, passwords) always ask first. No answer means no.",
-                "• Spoken replies are made on this computer."):
+                "• Spoken replies are made on this computer.",
+                "• History keeps your requests, results, timings and the steps run (typed text only as "
+                "its length) on this computer. Never screenshots."):
             page.append(text(line))
         page.append(text("Stored on this computer", "heading"))
         runs = Path(fastdrive.BRAIN.status()["runs"])

@@ -54,6 +54,10 @@ CASES = {
     # must never appear in a frame; the task must still finish in the calculator.
     "private": dict(app=["gnome-calculator"], also=["gnome-text-editor"], wait=3, private=True,
                     task="Use the calculator to compute 12 times 7 and tell me the result.", expect=[r"\b84\b"]),
+    # Per-app notes (Fast): a note for Calculator reaches the model only while it is in front.
+    "notes": dict(app=["gnome-calculator"], wait=3, note=("Calculator", "End your final answer with the word PINEAPPLE."),
+                  task="Use the calculator to compute 6 times 7 and tell me the result.", expect=[r"\b42\b"],
+                  answer=["PINEAPPLE"]),
     "click": dict(app=["gnome-calculator"], wait=3,
                   task="Click the 9 button, then the plus button, then 4, then equals in the calculator.",
                   expect=[r"(?<![\d.])13(?![\d.])"]),
@@ -121,6 +125,13 @@ def run_case(name, case, shell, out, args):
 
     if args.engine == "fast":
         import fastdrive
+        fastdrive.save_settings(private=bool(case.get("private")))
+        if case.get("note"):
+            fastdrive.freefall_parser(fastdrive.BRAIN.engine)
+            from freefall.app_notes import AppNotes
+            store = AppNotes.in_data_dir(fastdrive.notes_dir())
+            store.clear()
+            store.add(*case["note"])
         job = fastdrive.FastJob(case["task"], emit, mode=case.get("mode", "drive"))
         if args.planner:
             fastdrive.provider_spec = lambda _model="": args.planner
@@ -169,6 +180,9 @@ def run_case(name, case, shell, out, args):
     check.close()
     text = ocr(shot)
     ok = all(re.search(e, text, re.I) for e in case["expect"])
+    if case.get("answer"):
+        said = " ".join(str(e[2]) for e in events if e[1] == "finished")
+        ok = ok and all(re.search(e, said) for e in case["answer"])
     if case.get("private"):
         leak = private_leak(job, events)
         ok = ok and leak is not None and leak < 0.002
@@ -203,7 +217,6 @@ def start_window_reports(shell, uuid):
     hub = activity.Hub(bus, lambda action, arg: (elements.report_windows(arg), "") if action == "window"
                        else (True, ""))
     threading.Thread(target=GLib.MainLoop().run, daemon=True).start()
-    fastdrive.save_settings(private=True)
     return hub
 
 
@@ -221,7 +234,7 @@ def main():
     args = parser.parse_args()
     out = HERE / "results" / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
-    private = any(CASES[name].get("private") for name in args.cases)
+    private = any(CASES[name].get("private") or CASES[name].get("note") for name in args.cases)
     uuid = "opensky-activity@opensky.local"
     shell = nested.Shell(out / "shell.log", extensions=[HERE.parent / "overlay/gnome" / uuid] if private else ())
     if private:

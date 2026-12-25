@@ -111,13 +111,28 @@ with a target app (Private mode), so the known gap from Phase 1 stays until then
 
 ## Phase 4: Remaining Freefall features
 
-- [ ] Private mode: capture and act on one app only.
-- [ ] Element tables from AT-SPI in Private mode, so the gate knows planned focus and
-      stops asking before Return after typing.
-- [ ] Per-app notes, memory, history with replay, saved routines.
-- [ ] Six-clock timing logs and a replay table in the app.
-- [ ] Live mode (always-on realtime voice and screen, needs a Gemini or OpenAI key).
-- [ ] MCP: expose the brain to other agents with the same safety gate.
+- [x] Private mode (Settings > Privacy): the Fast session is bound to the app in front when
+      the task starts. The overlay reports where windows are (Wayland tells no client);
+      every frame is masked to that app's windows minus anything above them (black when
+      unknown), clicks must land on its pixels, keys go only while it is in front, and no
+      other app is opened. Window-only portal capture was measured and rejected: AT-SPI
+      offsets and pointer events did not line up in a window stream on GNOME.
+- [x] Per-app notes (Settings > App notes), stored by Freefall's own notes code in
+      OpenSky's private folder; sent only while that app is in front.
+- [x] History (Settings > History): the last 50 Fast tasks with result, timings, steps
+      (typed text only as its length) and Freefall's six clocks per action; **Run again**.
+- [x] Routines: saved, named requests, planned again on the current screen when run.
+- [ ] Element tables (`ax.elements`): not shipped. GTK 4 reports widget positions about
+      12 px off on Wayland while containers line up, so the table would mislead the
+      planner's safety gate about what a click hits. Revisit when GTK fixes it. The one
+      extra approval after typing then pressing Return stays until then.
+- [ ] Recorded routines replayed without the model: Freefall records them only from
+      element tables (above).
+- [ ] Live mode (always-on realtime voice and screen): needs an OpenAI or Gemini realtime
+      API key.
+- [ ] MCP: Freefall's MCP server drives the desktop through a live app session. OpenSky
+      opens one only during a task, so this needs a standing session that outside agents
+      can steer: a separate decision.
 
 ---
 
@@ -160,3 +175,14 @@ Nested headless GNOME, 26 Dec 2026.
 26 Dec 2026. Unit tests: 220 (6 skipped), including the real brain's status and restart
 for the Planner page. Every settings page and the first setup step were opened in the
 nested desktop and checked by screenshot.
+
+## Phase 4 results
+
+26 Dec 2026, nested GNOME with the real planner (ChatGPT plan).
+
+- Private mode: calculator task passed with a text editor open behind it; the frames sent
+  had 0 bright pixels outside the calculator.
+- App notes: a Calculator note ("end your final answer with PINEAPPLE") showed up in the
+  answers while the calculator was in front.
+- Fast benchmark (8 tasks incl. Guide): 8/8 after the Private-mode changes.
+- Unit tests: 228 (6 skipped). Overlay check 36/36.

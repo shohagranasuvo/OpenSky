@@ -335,6 +335,65 @@ class PrivateMode(unittest.TestCase):
             run({"cmd_id": "3", "line": 'type "hello"'})
 
 
+class History(unittest.TestCase):
+    def setUp(self):
+        import os, tempfile
+        self.home = tempfile.TemporaryDirectory()
+        self.env = patch.dict(os.environ, {"XDG_STATE_HOME": self.home.name})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.home.cleanup()
+
+    def test_typed_text_is_kept_only_as_its_length(self):
+        self.assertEqual(fastdrive.public_line('type "hunter2 secret"'), "type … (14 characters)")
+        self.assertEqual(fastdrive.public_line("click 10 20"), "click 10 20")
+
+    def test_a_finished_task_is_remembered_with_its_clocks(self):
+        import os
+        job = FastJob("compute 2+2", Mock())
+        job.lines = [["click 1 2", "ok"], ['type "4"', "ok"]]
+        job.cmd_index = {"c1": 0, "c2": 1}
+        job.clocks = {"c1": {"obs": 40.0, "inf": 900.0}}
+        job.result = "4"
+        job.remember()
+        task = fastdrive.history()["tasks"][0]
+        self.assertEqual(task["outcome"], "finished")
+        self.assertEqual(task["steps"][0]["clocks"], {"obs": 40.0, "inf": 900.0})
+        self.assertEqual(task["steps"][1]["line"], "type … (1 characters)")
+        mode = os.stat(fastdrive._history_path()).st_mode & 0o777
+        self.assertEqual(mode, 0o600)
+
+    def test_history_is_capped_and_routines_survive_clearing(self):
+        for n in range(fastdrive.HISTORY_TASKS + 5):
+            fastdrive.record_task({"task": f"t{n}", "at": n})
+        self.assertEqual(len(fastdrive.history()["tasks"]), fastdrive.HISTORY_TASKS)
+        self.assertEqual(fastdrive.history()["tasks"][0]["task"], f"t{fastdrive.HISTORY_TASKS + 4}")
+        fastdrive.save_routine("Morning", "open the calendar", "drive")
+        fastdrive.save_routine("morning", "open mail", "guide")   # same name replaces
+        fastdrive.clear_history()
+        data = fastdrive.history()
+        self.assertEqual(data["tasks"], [])
+        self.assertEqual(data["routines"], [{"name": "morning", "task": "open mail", "mode": "guide"}])
+        with self.assertRaises(ValueError):
+            fastdrive.save_routine("", "x")
+        fastdrive.delete_routine("morning")
+        self.assertEqual(fastdrive.history()["routines"], [])
+
+    def test_clock_reports_are_collected(self):
+        job = FastJob("x", Mock())
+        job.ws = Mock()
+        job.ws.recv.side_effect = [json.dumps({"type": "clock.report", "data": {
+            "cmd_id": "c1", "obs": 12, "net": 30.5, "inf": 800, "disp": 2, "app": 90, "fb": 15, "line": 40}}),
+            TimeoutError()] + [TimeoutError()] * 3
+        job.cancel = Mock(is_set=Mock(side_effect=[False, False, True]))
+        desktop = FakeDesktop()
+        desktop.paused = Mock(is_set=Mock(return_value=False))
+        job.listen(job.ws, Executor(desktop, (10, 10)), 0)
+        self.assertEqual(job.clocks["c1"], {"obs": 12.0, "net": 30.5, "inf": 800.0, "disp": 2.0, "app": 90.0, "fb": 15.0})
+
+
 class Wiring(unittest.TestCase):
     def test_voice_tasks_can_use_fast_drive_and_forward_its_questions(self):
         from voice_control import VoiceJob
