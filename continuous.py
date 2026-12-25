@@ -44,8 +44,9 @@ def control(text):
 
 
 class ContinuousVoice:
-    def __init__(self, device, mode, emit, unlocked):
+    def __init__(self, device, mode, emit, unlocked, selected_model=""):
         self.device, self.mode, self.emit, self.unlocked = device, mode, emit, unlocked
+        self.selected_model = selected_model
         self.stop = threading.Event()
         self.finish = threading.Event()
         self.clips = queue.Queue(maxsize=5)
@@ -72,7 +73,7 @@ class ContinuousVoice:
 
     def consume(self):
         connection = SpeechConnection(lambda name: self.emit("model", name),
-                                      lambda: self.emit("uploaded", None))
+                                      lambda: self.emit("uploaded", None), self.selected_model)
         with asyncio.Runner() as loop:
             try:
                 self.process_clips(loop, connection)

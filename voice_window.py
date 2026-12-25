@@ -1,5 +1,7 @@
 """Consent and live status UI for OpenSky. Automatic translation is an explicit per-user preference."""
 from pathlib import Path
+import json
+import subprocess
 import time
 import re
 import sys
@@ -15,7 +17,7 @@ from interrupt import shortcut, subscribe_stop
 from portal import Session
 import permissions
 import topbar
-from model_info import AUDIO_MODEL, DRIVE_MODEL, model_name, valid_id
+from model_info import AUDIO_MODEL, DRIVE_MODEL, model_name, save_model, selected_model, valid_id
 from online_voice import OnlineVoice, TRANSCRIBE, TRANSLATE
 from background import Job, ShortcutJob
 from continuous import ContinuousVoice, control, MAX_WAIT, CORRECTION
@@ -51,6 +53,9 @@ class Panel:
     def __init__(self, app):
         self.bar = None
         self.audio_model = ""
+        self.selected_audio_model = selected_model("voice", "")
+        self.selected_drive_model = selected_model("drive", DRIVE_MODEL)
+        self.loading_model_choices = False
         self.last_drive_model = ""
         self.devices = []
         self.recent = []
@@ -189,6 +194,11 @@ class Panel:
         self.provider.set_tooltip_text("Model name only. Never paste an API key here.")
         self.vendor.connect("notify::selected", self.change_provider)
         row.append(self.provider)
+        self.model_picker = Gtk.DropDown.new_from_strings(["Choose an available model…"])
+        self.model_picker.set_hexpand(True)
+        self.model_picker.set_tooltip_text("Models returned by the selected provider")
+        self.model_picker.connect("notify::selected", self.select_model)
+        self.model_refresh = button("Refresh models", self.refresh_models)
         self.connect_button = button("Connect desktop", self.request_access)
         row.append(self.connect_button)
         self.talk_button = button("Set up voice", self.voice_setup)
@@ -196,6 +206,14 @@ class Panel:
         self.online_button = button("Online voice", self.online_setup)
         row.append(self.online_button)
         self.options.append(row)
+        model_row = Gtk.Box(spacing=8)
+        model_row.append(self.model_picker)
+        model_row.append(self.model_refresh)
+        self.options.append(model_row)
+        self.voice_choice = self.model_choice_row("Voice model", "voice")
+        self.options.append(self.voice_choice)
+        self.drive_choice = self.model_choice_row("Drive model", "drive")
+        self.options.append(self.drive_choice)
         self.automic = Gtk.CheckButton(label="Listen on open · translate speech with OpenAI and run commands")
         self.automic.set_active(permissions.auto_listen())
         self.automic.connect("toggled", self.set_automic)
@@ -392,6 +410,118 @@ class Panel:
     def change_provider(self, *_):
         self.provider.set_text("")
         self.provider.set_placeholder_text("Default model" if self.vendor.get_selected() == 0 else "Model name")
+        self.model_picker.set_model(Gtk.StringList.new(["Choose an available model…"]))
+        self.model_picker.set_selected(0)
+        self.refresh_models()
+
+    def select_model(self, *_):
+        selected = self.model_picker.get_selected()
+        model = self.model_picker.get_model()
+        if selected and model:
+            self.provider.set_text(model.get_string(selected))
+
+    def refresh_models(self):
+        if self.vendor.get_selected() not in range(len(PROVIDERS)):
+            return
+        vendor = PROVIDERS[self.vendor.get_selected()]
+        self.model_refresh.set_sensitive(False)
+        self.model_refresh.set_label("Loading…")
+
+        def load():
+            python = ENGINE.parent / "python/bin/python3"
+            script = ROOT / "model_catalog.py"
+            try:
+                result = subprocess.run([str(python), "-I", str(script), vendor],
+                                        capture_output=True, text=True, timeout=35, check=False)
+                data = json.loads(result.stdout)
+                if result.returncode or not isinstance(data, list):
+                    raise RuntimeError(data.get("error", "Could not load models.") if isinstance(data, dict)
+                                       else "Could not load models.")
+            except Exception as exc:
+                data = {"error": str(exc)[:180]}
+            GLib.idle_add(self.models_loaded, vendor, data)
+
+        threading.Thread(target=load, daemon=True).start()
+
+    def models_loaded(self, vendor, result):
+        self.model_refresh.set_sensitive(True)
+        self.model_refresh.set_label("Refresh models")
+        if vendor != PROVIDERS[self.vendor.get_selected()]:
+            return False
+        if isinstance(result, list):
+            values = ["Choose an available model…", *result]
+            self.model_picker.set_model(Gtk.StringList.new(values))
+            self.model_picker.set_selected(0)
+            self.model_picker.set_tooltip_text(f"{len(result)} available models")
+        else:
+            self.model_picker.set_model(Gtk.StringList.new(["Choose an available model…"]))
+            self.model_picker.set_selected(0)
+            self.model_picker.set_tooltip_text(result.get("error", "Could not load models."))
+        return False
+
+    def model_choice_row(self, title, kind):
+        row = Gtk.Box(spacing=8)
+        row.append(Gtk.Label(label=title, xalign=0))
+        picker = Gtk.DropDown.new_from_strings(["Use default"])
+        picker.set_hexpand(True)
+        picker.set_tooltip_text(f"Choose the {title.lower()} independently")
+        picker.connect("notify::selected", lambda *_: self.choose_model(kind, picker))
+        row.append(picker)
+        row.append(button("Refresh", lambda: self.refresh_builtin_models(kind)))
+        setattr(self, f"{kind}_model_picker", picker)
+        return row
+
+    def choose_model(self, kind, picker):
+        if self.loading_model_choices:
+            return
+        model = picker.get_model()
+        index = picker.get_selected()
+        if model is None or index >= model.get_n_items():
+            return
+        value = "" if index == 0 else model.get_string(index)
+        save_model(kind, value)
+        if kind == "voice":
+            self.selected_audio_model = value
+        else:
+            self.selected_drive_model = value
+            self.last_drive_model = value
+        self.memory.clear()
+        self.indicate()
+
+    def refresh_builtin_models(self, kind):
+        capability = "audio" if kind == "voice" else "drive"
+        picker = getattr(self, f"{kind}_model_picker")
+        picker.set_tooltip_text("Loading available models…")
+
+        def load():
+            python = Path(sys.executable)
+            try:
+                result = subprocess.run([str(python), "-I", str(ROOT / "model_catalog.py"),
+                                         "chatgpt", capability], capture_output=True, text=True,
+                                        timeout=35, check=False)
+                data = json.loads(result.stdout)
+                if result.returncode or not isinstance(data, list):
+                    raise RuntimeError(data.get("error", "Could not load models.") if isinstance(data, dict)
+                                       else "Could not load models.")
+            except Exception as exc:
+                data = {"error": str(exc)[:180]}
+            GLib.idle_add(self.builtin_models_loaded, kind, data)
+
+        threading.Thread(target=load, daemon=True).start()
+
+    def builtin_models_loaded(self, kind, result):
+        picker = getattr(self, f"{kind}_model_picker")
+        current = self.selected_audio_model if kind == "voice" else self.selected_drive_model
+        if isinstance(result, list):
+            values = ["Use default", *result]
+            self.loading_model_choices = True
+            picker.set_model(Gtk.StringList.new(values))
+            picker.set_selected(values.index(current) if current in values else 0)
+            self.loading_model_choices = False
+            picker.set_tooltip_text(f"{len(result)} available models")
+        else:
+            picker.set_tooltip_text(result.get("error", "Could not load models."))
+        return False
 
     def escape(self, controller, key, code, state):
         if key == Gdk.KEY_F8 and self.text_panel.get_visible() and not self.mode.get_selected():
@@ -426,6 +556,10 @@ class Panel:
             self.end_access()
         self.vendor.set_visible(n in (1, 2, 3))
         self.provider.set_visible(n in (1, 2, 3))
+        self.model_picker.set_visible(n in (1, 2, 3))
+        self.model_refresh.set_visible(n in (1, 2, 3))
+        self.voice_choice.set_visible(n == 0)
+        self.drive_choice.set_visible(n == 0)
         self.target.set_visible(n in (1, 2, 3))
         self.target.set_placeholder_text("Required · running app name or pid:1234" if n == 3 else
                                          "Optional private window · app name or pid:1234")
@@ -433,6 +567,11 @@ class Panel:
         self.talk_button.set_visible(n == 0)
         self.online_button.set_visible(n == 0)
         self.automic.set_visible(n == 0)
+        if n in (1, 2, 3):
+            self.refresh_models()
+        elif n == 0:
+            self.refresh_builtin_models("voice")
+            self.refresh_builtin_models("drive")
         self.entry.set_visible(n != 4)
         self.mic_button.set_visible(n != 4)
         self.send.set_sensitive(n == 4 or bool(self.entry.get_text().strip()))
@@ -1339,7 +1478,8 @@ class Panel:
         if hands_free and drive:
             def live_emit(event, value):
                 GLib.idle_add(self.live_event, run, event, value)
-            run = self.online_request = ContinuousVoice(device, mode, live_emit, Session().unlocked)
+            run = self.online_request = ContinuousVoice(device, mode, live_emit, Session().unlocked,
+                                                           self.selected_audio_model)
             self.dictation = run.stop
             run.subscription = subscribe_stop(bus, run.stop)
             self.memory.continuous = True
@@ -1352,7 +1492,8 @@ class Panel:
             return
         def emit(event, value):
             GLib.idle_add(self.online_update, run, event, value)
-        run = self.online_request = OnlineVoice(device, mode, emit, Session().unlocked)
+        run = self.online_request = OnlineVoice(device, mode, emit, Session().unlocked,
+                                                 self.selected_audio_model)
         self.dictation = run.stop
         subscription = subscribe_stop(bus, run.stop)
         self.secondary.set_label("Cancel")

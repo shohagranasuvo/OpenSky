@@ -3,6 +3,9 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
+
+import permissions
 
 
 def valid_id(value):
@@ -35,6 +38,35 @@ def local_models(folder=None):
 
 
 AUDIO_MODEL, DRIVE_MODEL = local_models()
+
+
+def selected_model(kind, default=""):
+    if kind not in ("voice", "drive"):
+        raise ValueError("Unknown model preference.")
+    try:
+        data = json.loads((permissions.root() / "model-selection.json").read_text())
+        value = data.get(kind, "")
+    except (OSError, ValueError, TypeError, AttributeError):
+        value = ""
+    return valid_id(value) or default
+
+
+def save_model(kind, value):
+    if kind not in ("voice", "drive") or (value and not valid_id(value)):
+        raise ValueError("Choose a valid model ID.")
+    folder = permissions.private_dir(permissions.root())
+    path = folder / "model-selection.json"
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError, TypeError):
+        data = {}
+    data[kind] = value
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as out:
+        out.write(json.dumps(data, sort_keys=True))
+        out.flush()
+        os.fsync(out.fileno())
+        os.fchmod(out.fileno(), 0o600)
+    os.replace(out.name, path)
 
 
 def model_name(model):

@@ -122,7 +122,9 @@ async def exchange(proc, pcm, mode, stop, *, commands=False, session=None):
         audio = [m for m in models if "audio" in m.get("inputModalities", [])]
         if not audio:
             raise RuntimeError("No audio model available. Check your Codex account or use offline voice.")
-        model = next((m for m in audio if m.get("isDefault")), audio[0])
+        choice = session.choice if session else ""
+        model = next((m for m in audio if m.get("model") == choice), None)
+        model = model or next((m for m in audio if m.get("isDefault")), audio[0])
         if session:
             session.model = model
     # No workspace, tools, screen, transcript history or desktop permissions.
@@ -185,8 +187,9 @@ async def exchange(proc, pcm, mode, stop, *, commands=False, session=None):
 
 class SpeechConnection:
     """One serial worker owns this connection. Bound the lifetime of idle audio threads."""
-    def __init__(self, on_model=None, on_upload=None):
+    def __init__(self, on_model=None, on_upload=None, selected_model=""):
         self.on_model, self.on_upload = on_model, on_upload
+        self.choice = selected_model
         self.selected = self.transcript = ""
         self.proc = self.directory = self.model = None
         self.count = self.last = 0
@@ -228,12 +231,14 @@ class SpeechConnection:
                 self.directory = None
 
 
-async def transcribe(pcm, mode, stop, *, commands=False, connection=None, on_model=None):
+async def transcribe(pcm, mode, stop, *, commands=False, connection=None, on_model=None, selected_model=""):
     if stop.is_set() or not pcm or not any(pcm):
         return ""
     if len(pcm) > LIMIT or len(pcm) % 2:
         raise ValueError("Repeat your request in under 18 seconds.")
-    session = connection or SpeechConnection(on_model)
+    session = connection or SpeechConnection(on_model, selected_model=selected_model)
+    if selected_model:
+        session.choice = selected_model
     session.transcript = ""
     task = None
     reusable = False
@@ -295,7 +300,8 @@ class OnlineControls:
                 voice.stop.set()
                 return
             text = asyncio.run(transcribe(bytes(self.pcm), voice.mode,
-                                         SimpleNamespace(is_set=self.cancelled), commands=True))
+                                         SimpleNamespace(is_set=self.cancelled), commands=True,
+                                         selected_model=voice.selected_model))
             self.reset()
             if not self.cancelled() and voice.unlocked() and check_device(voice.device) == voice.source:
                 return text, float(bool(text))
@@ -303,8 +309,9 @@ class OnlineControls:
 
 class OnlineVoice:
     """A single clip with optional online confirmation."""
-    def __init__(self, device, mode, emit, unlocked):
+    def __init__(self, device, mode, emit, unlocked, selected_model=""):
         self.device, self.mode, self.emit, self._unlocked = device, mode, emit, unlocked
+        self.selected_model = selected_model
         self.stop = threading.Event()
         self.finish = threading.Event()
         self.reviewed = threading.Event()
@@ -363,7 +370,7 @@ class OnlineVoice:
             self.stop.set()
             return ""
         self.emit("sending", self.mode)
-        self.text = asyncio.run(transcribe(pcm, self.mode, self.stop,
+        self.text = asyncio.run(transcribe(pcm, self.mode, self.stop, selected_model=self.selected_model,
                                            on_model=lambda name: self.emit("model", name)))
         if self.stop.is_set() or not self.unlocked():
             self.stop.set()

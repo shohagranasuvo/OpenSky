@@ -1,7 +1,7 @@
 """One cancellable Codex turn. No terminal, shell interpolation or persisted transcript."""
 import json
 from access import ACTIONS, bridge
-from model_info import DRIVE_MODEL, valid_id
+from model_info import DRIVE_MODEL, selected_model, valid_id
 import os
 from pathlib import Path
 import shutil
@@ -58,15 +58,16 @@ claim success from an input acknowledgement or a launched application alone.
 """
 
 
-def command(directory):
+def command(directory, model=None):
     codex = shutil.which("codex")
     if not codex:
         raise RuntimeError("Codex is missing. Install the Codex CLI and sign in.")
     args = [codex, "exec", "--ignore-user-config", "--skip-git-repo-check", "--json",
             "--sandbox", "read-only", "--ephemeral", "--no-subagents",
             "-c", "features.shell_tool=false"]
-    if DRIVE_MODEL:
-        args.extend(["-c", "model=" + json.dumps(DRIVE_MODEL)])
+    model = selected_model("drive", DRIVE_MODEL) if model is None else model
+    if model:
+        args.extend(["-c", "model=" + json.dumps(model)])
     for key, value in dict(command=str(ROOT / "OpenSky"), args=["--mcp"],
                            cwd=str(ROOT), startup_timeout_sec=20, tool_timeout_sec=130,
                            **{"env.OPENSKY_CONTROL": str(directory)}).items():
@@ -89,7 +90,7 @@ class Job:
         self.cancel = threading.Event()
         self.panel_focused = threading.Event()
         self.plan = ()
-        self.model = DRIVE_MODEL
+        self.model = selected_model("drive", DRIVE_MODEL)
         self.unverified = False
         self.input_failed = False
         self.pause = threading.Event()
@@ -214,7 +215,7 @@ class Job:
         prompt = self.prompt()
         if self.cancel.is_set() or self.pause.is_set():
             return
-        args = command(directory)
+        args = command(directory, self.model)
         if self.desktop and not self.resuming and len(self.task) <= 140 and re.match(
                 r"^(?:please )?(?:move|click|double.click|type|press|drag|scroll|zoom|switch)\b",
                 self.task, re.I) and not re.search(r"\b(?:then|after|before|until|except|unless|if)\b", self.task, re.I):
