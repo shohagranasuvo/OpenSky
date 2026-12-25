@@ -176,7 +176,7 @@ async def smoke():
             info = await client.initialize()
             assert info.server_info.name == "OpenSky"
             names = sorted(t.name for t in (await client.list_tools()).tools)
-            assert len(names) == 11, names
+            assert len(names) == 13 and {"desktop_sequence", "desktop_control"} <= set(names), names
             print("Registered", ", ".join(names))
             status = await client.call_tool("desktop_status", {})
             print(status.content[0].text)

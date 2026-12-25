@@ -9,10 +9,12 @@ import re
 import threading
 import time
 
+import os
+
 import gi
 
 gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi, GLib  # noqa: E402
+from gi.repository import Atspi, Gio, GLib  # noqa: E402
 
 ROLES = {"push button": "button", "button": "button", "toggle button": "toggle", "check box": "checkbox",
          "radio button": "radio", "menu item": "menuitem", "check menu item": "menuitem",
@@ -63,9 +65,39 @@ def active_window():
     return showing[0] if len(showing) == 1 else ("", None)
 
 
+_bus = {"checked": 0.0, "ok": False}
+
+
+def available():
+    """libatspi aborts the whole process when the accessibility bus is missing, so check
+    it over plain D-Bus first, with short timeouts. Cached for 30 seconds."""
+    now = time.monotonic()
+    if now - _bus["checked"] < 30:
+        return _bus["ok"]
+    ok = False
+    try:
+        address = os.environ.get("AT_SPI_BUS_ADDRESS")
+        if not address:
+            session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            address = session.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress",
+                                        None, GLib.VariantType("(s)"), Gio.DBusCallFlags.NO_AUTO_START,
+                                        800, None).unpack()[0]
+        flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+        Gio.DBusConnection.new_for_address_sync(address, flags, None, None).close_sync(None)
+        ok = True
+    except GLib.Error:
+        ok = False
+    _bus.update(checked=now, ok=ok)
+    return ok
+
+
 def snapshot(budget=0.4):
     """Number the active window's visible controls. Returns (app name, rows)."""
     deadline = time.monotonic() + budget
+    if not available():
+        with lock:
+            table.clear()
+        return "", []
     with lock:
         table.clear()
         try:

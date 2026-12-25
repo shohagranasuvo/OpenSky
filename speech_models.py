@@ -65,9 +65,14 @@ def installed(model):
 
 
 def best_installed():
-    """Prefer the balanced multilingual model, then any multilingual one, then English."""
-    order = ("local-whisper-small", "local-whisper-turbo", "local-whisper-medium",
-             "local-whisper-base", "local-whisper-base-en")
+    """English speech: the fastest English model. Bangla or mixed: the balanced multilingual one."""
+    from model_info import selected_model
+    if selected_model("voice_language", "") == "en":
+        order = ("local-whisper-base-en", "local-whisper-base", "local-whisper-small",
+                 "local-whisper-medium", "local-whisper-turbo")
+    else:
+        order = ("local-whisper-small", "local-whisper-base", "local-whisper-medium",
+                 "local-whisper-turbo", "local-whisper-base-en")
     return next((i for i in order if installed(BY_ID[i])), "")
 
 

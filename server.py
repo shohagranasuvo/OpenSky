@@ -216,10 +216,9 @@ def desktop_observe(after_revision: int | None = None, wait_text: str = "",
                           for line in state["lines"]]
         live.check()
         note = element_note()
-        parts = [types.TextContent(text=json.dumps(state, ensure_ascii=False))]
         if note:
-            parts.append(types.TextContent(text=note))
-        return [*parts, *response]
+            state["elements"] = note
+        return [types.TextContent(text=json.dumps(state, ensure_ascii=False)), *response]
 
 
 @tool(read)
@@ -253,7 +252,7 @@ def feedback(session, message, show_result, before):
                                "If unclear, observe again before further input. Do not replay the action.")
         note = element_note()
         if note:
-            result.insert(1, types.TextContent(text=note))
+            result[0].text += "\n" + note
         return result
     return [types.TextContent(text=message)]
 

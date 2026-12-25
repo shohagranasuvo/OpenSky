@@ -145,6 +145,12 @@ class Control(unittest.TestCase):
         self.elements.table.clear()
         server.desktop_stop()
 
+    def test_missing_accessibility_bus_never_aborts(self):
+        self.elements._bus.update(checked=0.0)
+        with patch.dict("os.environ", {"AT_SPI_BUS_ADDRESS": "unix:path=/nonexistent/opensky"}):
+            self.assertEqual(self.elements.snapshot(), ("", []))
+        self.elements._bus.update(checked=0.0)
+
     def test_name_must_match_latest_list(self):
         self.session.screenshot()
         with self.assertRaisesRegex(ValueError, "changed"):

@@ -8,9 +8,21 @@ Type or speak a task in a native GTK 4 window on Ubuntu. Use **Drive** for direc
 | --- | --- |
 | ![Home screen with text field and microphone](docs/images/home.png) | ![Background mode with model and app selectors](docs/images/background.png) |
 
+## Choose your voice and planner models
+
+The **Voice** list shows every speech model OpenSky can use. On-device Whisper models (Base English, Base, Small, Medium, Large v3 Turbo) run on your CPU, and audio never leaves the computer. Models that are not downloaded yet show their size: select one to download it inside the app. Each download is pinned to one upstream revision and checked by SHA-256. Online audio models from your ChatGPT plan appear in the same list when your account offers them. **Automatic** uses an online audio model if your account has one; otherwise it uses Whisper Base English when the speech language is English, and Whisper Small for Bangla or Auto.
+
+Pick the spoken language next to the model. **English** or **বাংলা** skips Whisper's language detection and makes recognition about twice as fast. The **Planner** list shows the models on your ChatGPT plan for Drive.
+
+With an on-device model, recognized commands such as “open calculator”, “scroll down”, “cancel” and clear English instructions run immediately, with no cloud call. Bangla and unclear phrases are sent to OpenAI **as text only** for cleaning up and translation. Background chatter is dropped.
+
+## Speed and precise control
+
+Drive sends the current screen with your request, so the planner can act on its first turn instead of first asking to look. It can batch safe steps, such as clicking a field, typing and pressing Enter, into one action with a single result image. OpenSky also lists the active window's accessible controls (buttons, menus, tabs, fields) and activates them exactly by name, an approach adapted from Freefall's element tables. In OpenSky's nested-desktop benchmark this halved task time (88 s to 43 s for four tasks) and fixed misplaced clicks. Accessible control names from the active window are sent to Codex along with the screenshot. Password fields are never listed.
+
 ## Listen when OpenSky opens
 
-In Drive, turn on **Listen on open** to start hands-free translation each time you launch the app. This setting applies to your Linux user. When you open OpenSky it selects an available unmuted input, preferring your default. Wait for **Listening** in the top bar. Speak in Bangla or English, then pause briefly to send. Detected speech, including other voices, goes to OpenAI. Recognized commands run automatically. To turn off automatic listening, say **stop listening** or press **Ctrl+Alt+X**, then uncheck **Listen on open**. Stopping the mic lasts until you restart voice or reopen the app. OpenSky does not launch at login.
+In Drive, turn on **Listen on open** to start hands-free translation each time you launch the app. This setting applies to your Linux user. When you open OpenSky it selects an available unmuted input, preferring your default. Wait for **Listening** in the top bar. Speak in Bangla or English, then pause briefly to send. With an online voice model, detected speech, including other voices, goes to OpenAI. With an on-device model, only the recognized text of phrases that need translation goes to OpenAI. Recognized commands run automatically. To turn off automatic listening, say **stop listening** or press **Ctrl+Alt+X**, then uncheck **Listen on open**. Stopping the mic lasts until you restart voice or reopen the app. OpenSky does not launch at login.
 
 The top bar shows when speech is detected, when it is being translated, and what the desktop assistant is doing. During longer tasks you can see the current activity, step number and elapsed time. Open the menu to cancel a voice task while keeping the mic on. Say **actually, open calculator** to change course. Spoken interruptions need an online response. Press Ctrl+Alt+X for an immediate stop. Only complete translated commands can start work in this mode. A new request can use recent results and partial progress in this window. Say **clear memory** to forget them.
 
@@ -18,7 +30,7 @@ The top bar shows when speech is detected, when it is being translated, and what
 
 Check the two lines under the OpenSky header or open the GNOME top-bar menu to see voice and planner activity separately. Say **Which AI model are you using?** for a local answer after transcription. The idle voice label uses the local Codex model cache. During speech processing it updates from the speech session. Drive uses your configured Codex model when the local cache lists it as image-capable. **Auto** means the exact model is unavailable locally. Local shortcuts use no planning model.
 
-**Listening · Online** uses volume and pauses to split microphone audio into clips. OpenAI handles speech recognition, including interruptions and follow-ups. Background sounds and nearby voices can be uploaded. No local speech model takes over if the connection fails. The sent count tracks accepted audio turns in the current hands-free session. Silence does not initiate transcription or model discovery. A previous connection can stay open for reuse, and an active desktop task can keep using its planner to finish work.
+**Listening** uses volume and pauses to split microphone audio into clips. The selected voice model recognizes each clip, including interruptions and follow-ups. With an online voice model, background sounds and nearby voices can be uploaded. The sent count tracks accepted audio turns in the current hands-free session. Silence does not initiate transcription or model discovery. A previous connection can stay open for reuse, and an active desktop task can keep using its planner to finish work.
 
 While Drive is working, the same speech check runs independently. The main window shows the latest accepted utterance and its translation. A new instruction waits for the current task. Say **actually…** to replace it or **cancel** to interrupt. Microphone detection cannot identify the speaker. Nearby voices and recordings can trigger it.
 
@@ -40,9 +52,9 @@ On scaled GNOME displays OpenSky combines absolute positioning with relative mot
 
 **Ctrl+Alt+X ends a running task.** With OpenSky focused, you can also press Escape twice within 0.7 seconds. In Drive, moving the mouse or using the keyboard during automation pauses the task.
 
-## Online voice and translation
+## Hands-free voice and translation
 
-With the OpenSky home window focused in Drive, press **F8** and then **Enter**. You can also choose **Online voice → Start hands-free**. Check your microphone before starting. English translation is selected by default for Bengali and other languages. Choose **Speech to text** to keep the original language.
+With the OpenSky home window focused in Drive, press **F8** and then **Enter**. You can also choose **Hands-free → Start hands-free**. Check your microphone before starting. English translation is selected by default for Bengali and other languages. Choose **Speech to text** to keep the original language.
 
 ![Online voice setup with a microphone selector, One request and Start hands-free](docs/images/online.png)
 
@@ -52,7 +64,7 @@ Wait for **Listening…** once. Speak in short phrases with a brief pause betwee
 - Say **clear memory** to discard recent context. **Again** repeats the previous supported launch or page command.
 - Say **stop listening** or press **Ctrl+Alt+X** to stop voice control and end sharing. Voice recognition can take time. The shortcut works during transcription.
 
-**Privacy**. Hands-free has no idle or total listening timeout. Detected speech, including nearby voices and media, can go to OpenAI using your Codex sign-in and trigger tasks. Account limits apply. Audio is held in memory. Clips over 18 seconds are skipped. The queue holds up to five waiting clips and eight waiting instructions. Requests over 90 seconds old are skipped. Cancelling cannot recall an upload. Desktop permissions expire separately. Locking the screen, changing or losing the microphone, an explicit pause or a sensitive action requiring review stops hands-free mode. Taking over with the keyboard or mouse interrupts the current desktop action and drops waiting tasks. Say a new instruction when ready.
+**Privacy**. Hands-free has no idle or total listening timeout. With an online voice model, detected speech, including nearby voices and media, can go to OpenAI using your Codex sign-in and trigger tasks. With an on-device model, audio stays on the computer and only text that needs translation is sent. Account limits apply. Audio is held in memory. Clips over 18 seconds are skipped. The queue holds up to five waiting clips and eight waiting instructions. Requests over 90 seconds old are skipped. Cancelling cannot recall an upload. Desktop permissions expire separately. Locking the screen, changing or losing the microphone, an explicit pause or a sensitive action requiring review stops hands-free mode. Taking over with the keyboard or mouse interrupts the current desktop action and drops waiting tasks. Say a new instruction when ready.
 
 Choose **One request** for a single task. Spoken confirmation and subsequent voice controls also send audio to OpenAI. Custom tasks in this mode still ask for confirmation. **Quick voice** uses local recognition for app and site launches. Other modes use one editable transcript.
 
@@ -110,7 +122,7 @@ Open the history icon and turn off **Use recent context for follow-ups** to disc
 | --- | --- |
 | Open files, open calculator, open settings | Launches an installed application locally. |
 | Open Brave and play YouTube, open Chess.com in Brave | Opens a fixed address in Brave without clicks or a second spoken command. Quick voice ignores uncertain requests. |
-| Scroll down, scroll up | Sends Page Down or Page Up to the focused window through Ubuntu. Works with typed Drive requests, Online voice and Desktop + microphone. |
+| Scroll down, scroll up | Sends Page Down or Page Up to the focused window through Ubuntu. Works with typed Drive requests, Hands-free and Desktop + microphone. |
 | Switch window, new tab, next tab, zoom in | Acts on the current window in Desktop + microphone mode. |
 | Search YouTube | Waits for a query and asks you to confirm before opening the search. |
 | Open Downloads and find the newest PDF | Shows the recognized task for confirmation before sending it to Codex. |
@@ -131,7 +143,7 @@ Opening the window starts no capture. You decide whether to share. **Desktop onl
 
 The entire chosen monitor is visible. Input goes to the focused window, which can be on another display. Keep credentials and private information out of view. Handle sign-in and permission prompts yourself.
 
-For an approved Drive task, OpenSky passes your request, requested screenshots and recognized text to Codex. Account limits and data settings apply. The app uses a temporary local socket and grants only that task’s screen observation and input tools. The background agent cannot start or resume a new sharing session through that socket. Each task loses its connection when it ends. The desktop session can stay connected for the next task. The app leaves your global Codex configuration unchanged.
+For an approved Drive task, OpenSky passes your request, the current and requested screenshots, recognized text and the active window's accessible control names to Codex. Account limits and data settings apply. The app uses a temporary local socket and grants only that task’s screen observation and input tools. The background agent cannot start or resume a new sharing session through that socket. Each task loses its connection when it ends. The desktop session can stay connected for the next task. The app leaves your global Codex configuration unchanged.
 
 Guide, Dry Run and Background use a separate capture session. Review the service disclosure and select the correct window in Ubuntu. Wayland cannot automatically hide password managers. Upstream Linux tasks pass the request as a process argument and use temporary local activity logs, which OpenSky removes on normal exit. The upstream client defaults to rejecting actions requiring additional confirmation. Stop the task and do those steps yourself. Do not rely on manual takeover in Background mode. Use **Stop** or **Ctrl+Alt+X**.
 

@@ -108,7 +108,8 @@ After the first approval, the GTK app reuses the Drive connection and requests a
 | No screen picker | Check that you are in a GNOME Wayland desktop session. Run `./OpenSky --check`. Run `.venv/bin/python -I check_connection.py` to request a temporary screen connection, report its size and close it without sending input. |
 | Microphone unavailable | Check Ubuntu Settings → Sound, unmute the desired input and refresh the device list. Use Desktop only if you prefer text. |
 | Scrolling does not move the page | Focus the page itself. OpenSky uses Page Down and Page Up. Some apps handle these keys differently, especially when a text field or menu has focus. Use Online voice or Desktop + microphone for scrolling. |
-| Online voice unavailable | Check your connection and Codex sign-in. If the account lists no audio model, use local speech or text input. |
+| Voice list shows no online models | Your ChatGPT plan offers no audio model. Pick an on-device Whisper model in **Voice**. Bangla needs Base, Small or larger. |
+| On-device voice is slow | Choose the spoken language (English or বাংলা) next to the model, or a smaller model. Whisper Base English is the fastest. |
 | Very low input or wrong microphone | Select the digital microphone or headset in OpenSky and check the level in Ubuntu Settings → Sound. Playback monitors and unplugged ports are excluded. |
 | No blue icon | Install the AppIndicator package from step 1. Enable Ubuntu AppIndicators in Extensions and restart OpenSky. Other desktops may show only the icon. |
 | Voice works but an AI task fails | Check `codex login status` and your connection. Confirm the transcript before the timeout. |
@@ -130,12 +131,23 @@ From the checkout, run these tests without opening your microphone or sharing yo
 
 ```bash
 # Optional: install flite to run synthesized speech tests too.
-for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py test_engine.py test_permissions.py test_context.py test_speech.py test_online.py; do
+for suite in test_setup.py test_live.py test_stream.py test_voice.py test_background.py test_redirect.py test_access.py test_engine.py test_permissions.py test_context.py test_speech.py test_online.py test_models.py; do
   .venv/bin/python -I "$suite" || break
 done
 ```
 
 The tests use simulated desktop input and generated frames. The offline demo test skips when the extra runtime is absent. The Linux client was exercised with simulated frames and ChatGPT. Real application accessibility actions, third-party provider accounts and spoken multilingual accuracy have not been verified. A real Codex run also verified observation and an F5 keypress against a simulated screen. A real browser match and speech recognition during video playback were not tested.
+
+## End-to-end benchmark
+
+`bench/` runs real Drive tasks with your Codex account on a disposable headless GNOME desktop. It never touches your screen, documents or settings: every service on its private bus gets throwaway folders.
+
+```bash
+bench/isolated.sh bench/run_drive.py            # all cases
+bench/isolated.sh bench/run_drive.py calc menu  # selected cases
+```
+
+Results, raw planner events and final screenshots go to `bench/results/`.
 
 ## Remove OpenSky
 

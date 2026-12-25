@@ -247,6 +247,8 @@ class SpeechConnection:
                 self.directory = None
 
 
+HINT = ("OpenSky voice commands: open, scroll down, scroll up, cancel, stop listening, actually, "
+        "clear memory, confirm, new tab, zoom in, YouTube, Brave, Facebook.")
 # A clear English instruction needs no online filter. Desktop safety checks still apply.
 DIRECT = re.compile(
     r"^\s*(?:(?:hey |ok )?sky[, ]+)?(?:please |can you |could you )?"
@@ -282,7 +284,8 @@ async def transcribe_local(pcm, mode, stop, *, commands, connection, on_model, m
     report = on_model or (connection.on_model if connection else None)
     if report:
         report(model_id)
-    heard, language = await asyncio.to_thread(speech_models.LocalTranscriber(model_id).transcribe, pcm)
+    transcriber = speech_models.LocalTranscriber(model_id)
+    heard, language = await asyncio.to_thread(transcriber.transcribe, pcm, hint=HINT if commands else "")
     if connection:
         connection.transcript = heard
     if stop.is_set() or not heard:

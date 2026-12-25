@@ -25,6 +25,9 @@ def control(text):
     words = " ".join(text.lower().strip(" .!?।").split())
     if words in STOP_WORDS or command(text) in ("pause", "stop"):
         return "stop"
+    # Whisper often mishears a lone "cancel". Cancelling is always safe.
+    if words in ("cancell", "canceled", "cancelled", "console", "council", "cancer", "kansel"):
+        return "cancel"
     if command(text) == "cancel" or words in (
             "cancel that", "cancel task", "stop task", "stop the task", "never mind",
             "cancel everything", "বাতিল করো", "বাতিল করুন"):

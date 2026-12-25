@@ -485,8 +485,7 @@ class Panel:
             self.speech_language.set_tooltip_text("Spoken language. Choosing one makes on-device recognition about twice as fast.")
             current = selected_model("voice_language", "")
             self.speech_language.set_selected(("", "en", "bn").index(current) if current in ("", "en", "bn") else 0)
-            self.speech_language.connect("notify::selected", lambda *_: save_model(
-                "voice_language", ("", "en", "bn")[self.speech_language.get_selected()]))
+            self.speech_language.connect("notify::selected", self.choose_language)
             row.append(self.speech_language)
         refresh = icon("view-refresh-symbolic", "Refresh model list", lambda: self.refresh_builtin_models(kind))
         row.append(refresh)
@@ -495,6 +494,13 @@ class Panel:
         if kind == "voice":
             self.voice_rows([])
         return row
+
+    def choose_language(self, *_):
+        save_model("voice_language", ("", "en", "bn")[self.speech_language.get_selected()])
+        if not self.downloading:
+            self.voice_rows(self.online_voice_models)  # Automatic may now pick another model
+        self.warm_voice()
+        self.indicate()
 
     def voice_rows(self, online):
         """Every voice model: on-device Whisper (downloaded or not) and online audio models."""
