@@ -37,7 +37,7 @@ XML = f"""
 STATES = ("IDLE", "LISTENING", "PROCESSING", "EXECUTING", "SPEAKING", "WAITING_FOR_INPUT",
           "WAITING_FOR_APPROVAL", "PAUSED", "COMPLETED", "ERROR", "DISCONNECTED")
 COMMANDS = ("approve", "reject", "cancel", "stop", "pause", "resume", "mic", "voice",
-            "instruct", "show")
+            "instruct", "show", "talk")
 
 # Fixed, user-facing wording for OpenSky's own status labels.
 STATUS = {

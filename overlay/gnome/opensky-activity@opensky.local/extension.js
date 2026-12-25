@@ -30,6 +30,19 @@ const LABELS = {
 };
 const BUSY = new Set(['PROCESSING', 'EXECUTING', 'LISTENING']);
 
+// "<Super><Alt>space" -> [ok, key, modifier mask], without Gtk (not loaded in GNOME Shell).
+export function parseAccelerator(accel) {
+    const names = {super: Clutter.ModifierType.SUPER_MASK, alt: Clutter.ModifierType.MOD1_MASK,
+        control: Clutter.ModifierType.CONTROL_MASK, ctrl: Clutter.ModifierType.CONTROL_MASK,
+        primary: Clutter.ModifierType.CONTROL_MASK, shift: Clutter.ModifierType.SHIFT_MASK};
+    let mods = 0;
+    const key = String(accel).replace(/<([A-Za-z]+)>/g, (_m, name) => {
+        mods |= names[name.toLowerCase()] || 0;
+        return '';
+    });
+    return [Boolean(key), key, mods];
+}
+
 function clock(seconds) {
     const date = GLib.DateTime.new_from_unix_local(Math.floor(seconds || 0));
     return date ? date.format('%H:%M:%S') : '';
@@ -1220,6 +1233,7 @@ export default class OpenSkyActivity extends Extension {
                 this._overlay.toggleExpanded(true, !this._overlay.expanded);
             }],
             ['stop-task', () => this.stop()],
+            ['hold-to-talk', () => this._holdToTalk()],
         ];
         for (const [name, callback] of keys) {
             Main.wm.addKeybinding(name, this._settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
@@ -1230,6 +1244,9 @@ export default class OpenSkyActivity extends Extension {
     }
 
     disable() {
+        if (this._talkPoll)
+            GLib.source_remove(this._talkPoll);
+        this._talkPoll = 0;
         for (const name of this._keys || [])
             Main.wm.removeKeybinding(name);
         this._keys = [];
@@ -1381,6 +1398,42 @@ export default class OpenSkyActivity extends Extension {
             }
             const [ok, message] = reply.deepUnpack();
             done(ok, message);
+        });
+    }
+
+    // Hold-to-talk: Wayland gives a shortcut's press but never its release, so watch the
+    // shortcut's modifiers and send "end" the moment any of them is let go.
+    _holdToTalk() {
+        if (this._talkPoll)
+            return;
+        const [combo] = this._settings.get_strv('hold-to-talk');
+        const [ok, , mods] = parseAccelerator(combo || '');
+        const needed = ok ? mods & (Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.MOD4_MASK |
+            Clutter.ModifierType.MOD1_MASK | Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.SHIFT_MASK) : 0;
+        if (!needed) {
+            this.command('voice', '');  // no modifier to watch: behave like voice input
+            return;
+        }
+        const started = GLib.get_monotonic_time();
+        this.command('talk', 'start', accepted => {
+            if (!accepted && this._talkPoll) {
+                GLib.source_remove(this._talkPoll);
+                this._talkPoll = 0;
+            }
+        });
+        this._talkPoll = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 40, () => {
+            const [, , state] = global.get_pointer();
+            const super_ = Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.MOD4_MASK;
+            const held = (needed & super_ ? state & super_ : true) &&
+                (needed & Clutter.ModifierType.MOD1_MASK ? state & Clutter.ModifierType.MOD1_MASK : true) &&
+                (needed & Clutter.ModifierType.CONTROL_MASK ? state & Clutter.ModifierType.CONTROL_MASK : true) &&
+                (needed & Clutter.ModifierType.SHIFT_MASK ? state & Clutter.ModifierType.SHIFT_MASK : true);
+            const tooLong = GLib.get_monotonic_time() - started > 30e6;  // the clip limit
+            if (held && !tooLong)
+                return GLib.SOURCE_CONTINUE;
+            this._talkPoll = 0;
+            this.command('talk', 'end');
+            return GLib.SOURCE_REMOVE;
         });
     }
 

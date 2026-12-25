@@ -241,6 +241,47 @@ class TopBarPipe(unittest.TestCase):
         self.assertIn("False [1]", result.stderr)
 
 
+class HoldToTalk(unittest.TestCase):
+    """The overlay's hold-to-talk shortcut: start on press, submit on release."""
+    def panel(self, **busy):
+        from unittest.mock import Mock
+        import threading
+        from online_voice import OnlineVoice
+        from voice_window import Panel
+        panel = Mock(online_request=None, current=None, dictation=None, requesting=False, job=None)
+        panel.task.get_visible.return_value = False
+        panel.language.get_selected.return_value = 0
+        run = OnlineVoice(0, "translate", lambda *a: None, lambda: True)
+
+        def start(mode, hands_free=False):
+            self.assertFalse(hands_free)  # one clip, never the always-on listener
+            panel.online_request = run
+        panel.start_online.side_effect = start
+        for name, value in busy.items():
+            setattr(panel, name, value)
+        return panel, run, Panel
+
+    def test_press_then_release_submits_one_clip(self):
+        panel, run, Panel = self.panel()
+        self.assertTrue(Panel.overlay_talk(panel, "start")[0])
+        self.assertTrue(run.hold)
+        self.assertFalse(run.finish.is_set())
+        self.assertTrue(Panel.overlay_talk(panel, "end")[0])
+        self.assertTrue(run.finish.is_set() and run.submit.is_set())
+
+    def test_never_starts_over_a_running_task_or_voice(self):
+        from unittest.mock import Mock
+        for busy in ({"job": Mock()}, {"dictation": Mock()}, {"current": Mock()}):
+            panel, run, Panel = self.panel(**busy)
+            ok, message = Panel.overlay_talk(panel, "start")
+            self.assertFalse(ok, busy)
+            panel.start_online.assert_not_called()
+
+    def test_release_without_a_hold_does_nothing(self):
+        panel, run, Panel = self.panel()
+        self.assertFalse(Panel.overlay_talk(panel, "end")[0])
+
+
 class QuitAll(unittest.TestCase):
     """Top bar Quit turns everything off, then exits."""
     def panel(self, busy):

@@ -387,6 +387,7 @@ class OnlineVoice:
         self.selected_model = selected_model
         self.stop = threading.Event()
         self.finish = threading.Event()
+        self.hold = False  # hold-to-talk: only releasing the shortcut ends the clip, not a pause
         self.reviewed = threading.Event()
         self.submit = threading.Event()
         self.session = None
@@ -430,7 +431,7 @@ class OnlineVoice:
                     if len(pcm) > LIMIT:
                         raise RuntimeError("Request too long. Speak for less than 18 seconds.")
                     # 640 ms of trailing silence, matching the local decoder.
-                    if gate.active and gate.quiet >= 20:
+                    if gate.active and gate.quiet >= 20 and not self.hold:
                         return pcm
         if self.finish.is_set() and gate.active:
             return pcm

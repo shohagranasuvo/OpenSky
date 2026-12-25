@@ -153,6 +153,25 @@ class LocalDetection(unittest.TestCase):
         self.assertTrue(gate.feed(bytes(1024)))
         self.assertEqual(gate.quiet, 1)
 
+    def test_hold_to_talk_keeps_recording_through_pauses(self):
+        speech, quiet = b"ab" * 512, bytes(1024)
+        clip = [speech] * 6 + [quiet] * 40 + [speech] * 6 + [quiet] * 40  # a pause longer than 640 ms
+
+        def run(hold):
+            voice = online.OnlineVoice(0, online.TRANSLATE, lambda *a: None, lambda: True)
+            voice.hold = hold
+            blocks = iter(clip)
+
+            def stream(device, done):
+                for block in blocks:
+                    if done():
+                        return
+                    yield block
+                voice.finish.set()  # the user let go of the shortcut
+            with patch.object(online, "listen", stream):
+                return len(voice.capture())
+        self.assertLess(run(False), run(True))  # without hold the first pause ends the clip
+
     def test_quiet_followup_over_steady_noise(self):
         gate = online.SpeechGate()
         fan = bytes([35, 0])*512

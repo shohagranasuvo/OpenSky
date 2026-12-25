@@ -2209,6 +2209,8 @@ class Panel:
             return self.overlay_instruct(" ".join(argument.split()))
         if action in ("mic", "voice"):
             return self.overlay_mic(toggle=action == "mic")
+        if action == "talk":
+            return self.overlay_talk(argument)
         return False, "Unknown command."
 
     def answer_approval(self, request, action):
@@ -2339,6 +2341,33 @@ class Panel:
         if self.online_request is None:
             return False, self.message.get_text() or "Voice could not start."
         return True, "Starting the microphone…"
+
+    def overlay_talk(self, phase):
+        """Hold-to-talk from the overlay shortcut: start on press, send on release (Freefall's
+        voice gesture). Pauses while holding do not end the clip; releasing submits it."""
+        run = self.online_request
+        if phase == "start":
+            if run is not None or self.current is not None or self.dictation or self.requesting:
+                return False, "Voice is already in use."
+            if self.task.get_visible():
+                return False, "Finish the review in OpenSky first."
+            if self.job:
+                return False, "A task is running. Type a new instruction or stop it first."
+            choice = list(LANGUAGES.values())[self.language.get_selected()]
+            self.start_online(choice if choice in (TRANSCRIBE, TRANSLATE) else TRANSLATE, hands_free=False)
+            run = self.online_request
+            if not isinstance(run, OnlineVoice):
+                return False, self.message.get_text() or "Voice could not start."
+            run.hold = True
+            self.footer.set_text("Release the shortcut to send  ·  Ctrl+Alt+X cancels")
+            return True, "Listening while you hold the shortcut…"
+        if phase == "end":
+            if isinstance(run, OnlineVoice) and run.hold and not run.finish.is_set():
+                run.submit.set()  # releasing on purpose is the confirmation
+                run.finish.set()
+                return True, "Sending…"
+            return False, "Not listening."
+        return False, "Unknown talk command."
 
     def after_action(self, run, message):
         if self.current is run and self.message.get_text() == message:

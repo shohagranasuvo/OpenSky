@@ -31,6 +31,11 @@
       <default><![CDATA[['<Super><Alt>e']]]></default>
       <summary>Expand or collapse the activity panel</summary>
     </key>
+    <key name="hold-to-talk" type="as">
+      <default><![CDATA[['<Super><Alt>space']]]></default>
+      <summary>Hold to talk</summary>
+      <description>Hold the shortcut while you speak; release it to send the request.</description>
+    </key>
     <key name="stop-task" type="as">
       <default><![CDATA[['<Super><Alt>x']]]></default>
       <summary>Stop OpenSky immediately</summary>

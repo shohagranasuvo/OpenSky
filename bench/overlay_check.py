@@ -296,6 +296,24 @@ def main():
         faded = orange_near(shot(session, "03c-companion-faded"), 900, 420)
         check("companion fades after landing", faded < 5, f"{faded} orange pixels")
 
+        # Hold-to-talk: hold Super+Alt+Space, release to send. The extension watches the
+        # modifiers because Wayland never reports a shortcut's release.
+        from gi.repository import Gdk
+        keys = [Gdk.keyval_from_name(n) for n in ("Super_L", "Alt_L", "space")]
+        session.screenshot()
+        for key in keys:
+            session.notify("KeyboardKeysym", "iu", key, 1)
+            pump(.03)
+        pump(.8)
+        started = ("talk", "start") in commands
+        ended_early = ("talk", "end") in commands
+        for key in reversed(keys):
+            session.notify("KeyboardKeysym", "iu", key, 0)
+            pump(.03)
+        pump(.5)
+        check("hold-to-talk starts on press and waits while held", started and not ended_early, f"{commands[-2:]}")
+        check("releasing the shortcut sends", ("talk", "end") in commands, f"{commands[-2:]}")
+
         # Guide ink: Freefall's draw lines, parsed by its own parser, drawn by the extension.
         import fastdrive
         engine = Path.home() / ".local/share/opensky-engines/freefall-v0.3.1"
