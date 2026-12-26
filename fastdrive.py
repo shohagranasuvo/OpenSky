@@ -304,11 +304,16 @@ class Brain:
         self.proc = self.url = self.token = self.signature = None
         self.log = None
         self.leaving = False
+        self.outdated = False         # the account changed: start a new planner with the next task
         self.keys = None              # read once; forget_keys() after the user edits them
         self.started = 0.0            # wall-clock start, for diagnostics
 
     def forget_keys(self):
         self.keys = None
+
+    def renew(self):
+        """Use a changed account from the next task on. A task that is running keeps its planner."""
+        self.outdated = True
 
     def available(self):
         return (self.engine / "AppRun").is_file()
@@ -341,9 +346,10 @@ class Brain:
         keys = self.keys
         signature = (provider, tuple(sorted((n, hashlib.sha256(k.encode()).hexdigest()) for n, k in keys.items())))
         with self.lock:
-            if self.proc and self.proc.poll() is None and self.signature == signature:
+            if self.proc and self.proc.poll() is None and self.signature == signature and not self.outdated:
                 return self.url, self.token
             self._stop()
+            self.outdated = False
             if self.leaving:
                 raise InterruptedError("OpenSky is closing.")
             if not self.available():

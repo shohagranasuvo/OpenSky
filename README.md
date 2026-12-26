@@ -24,7 +24,7 @@ With an on-device model, recognized commands such as “open calculator”, “s
 
 Drive now runs on the [Freefall](https://github.com/walidboulanouar/freefall) brain by default: OpenSky starts one private planner on your computer, streams changed frames from the screen you shared, and runs its steps through the same Ubuntu input permission. On OpenSky's nested-desktop benchmark it finished the same 7 tasks in 77.7 s instead of 131.5 s. Your request is the permission: it does not stop to ask before a step.
 
-Change it under **Drive engine** (Fast or Classic). **API keys…** sets the planner: leave it empty to use your ChatGPT plan through Codex, or enter `vendor:model` and paste a key for Anthropic, OpenAI, Gemini, OpenRouter or DeepSeek. Keys stay in your login keyring. A Claude Pro plan is not an API key. The full roadmap is in [PLAN.md](PLAN.md).
+Change it under **Settings > AI connection > Advanced** (Fast or Classic). Accounts, keys and models are under [AI connection](#ai-connection). The full roadmap is in [PLAN.md](PLAN.md).
 
 On the Fast engine:
 
@@ -33,11 +33,23 @@ On the Fast engine:
 - Hold **Super+Alt+Space** in any app, speak, and let go to send.
 - Click the floating circle for the panel: an ask field, a **Drive / Guide** switch, the current task and recent steps.
 
-The first time OpenSky opens after this update, a short setup asks which planner to use, explains screen sharing, tests the microphone and starts the planner once. The gear in the window's title bar opens the settings, which hold Models, Voice (spoken replies, off by default and made on this computer), Shortcuts, App notes, History, Privacy and Planner status with a restart button.
+The first time OpenSky opens after this update, a short setup asks which planner to use, explains screen sharing, tests the microphone and starts the planner once. The gear in the window's title bar opens the settings, which hold AI connection, Voice (spoken replies, off by default and made on this computer), Shortcuts, App notes, History, Privacy and Planner status with a restart button.
 
 - **Private mode** (Settings > Privacy) keeps OpenSky to the app in front when a task starts. Everything else on screen, including windows on top of it, is blacked out before a frame leaves your computer. Clicks and keys stay in that app.
 - **App notes** are short instructions for one app, such as "write in British English". They are used only while that app is in front.
 - **History** lists recent tasks with each step's timings, plus **Run again** and saved **routines**.
+
+## AI connection
+
+![Settings page with the account in use, its plan limits and the ways to change it](docs/images/connection.png)
+
+The dot beside the model's name, at the bottom left of the window, shows whether the next task can be planned: green yes, amber a limit is reached, red no. Click it for **Settings > AI connection**.
+
+- **ChatGPT account** shows who is signed in, the plan and how much of each limit is used. **Change account** signs in with another one in a private browser window, a normal one, or with a code on any device. You stay signed in with the current account until the new one is complete. This is the sign-in of the Codex CLI, so Codex in your terminal changes with it.
+- **API keys** for Anthropic, OpenAI, Google Gemini, OpenRouter and DeepSeek. **Save and check** asks the service first: a rejected key is never saved over a working one. **Key accepted** means the service knows the key. **Test** sends one very small request to the chosen model, which also proves that the account has credit. A Claude Pro or Max plan is not an API key.
+- **Models on this computer** finds a running Ollama or LM Studio. Nothing leaves the computer.
+
+Keys stay in your login keyring. Each goes only to its own service and to the planner on this computer.
 
 ## Speed and precise control
 

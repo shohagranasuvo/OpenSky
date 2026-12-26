@@ -29,6 +29,8 @@ from online_voice import OnlineVoice, TRANSCRIBE, TRANSLATE
 from background import Job, ShortcutJob
 import elements
 import fastdrive
+import connection_page
+import connections
 import settings_window
 import speech_out
 from fastdrive import FastJob
@@ -181,6 +183,9 @@ class Panel:
         self.syncing_live = False
         self.unfinished = None                # (task, steps) of the last failed or interrupted task
         self.build()
+        connections.SignIn.listeners.append(self.show_connection)
+        connections.Keys.listeners.append(self.show_connection)
+        connections.check_active()
         self.idle("")
         self.mode.connect("notify::selected", self.select_mode)
         self.mode.connect("notify::selected", lambda *_: self.memory.clear())
@@ -192,8 +197,6 @@ class Panel:
         self.refresh()
         self.refresh_builtin_models("voice")
         self.refresh_builtin_models("drive")
-        settings_window.SignIn.listeners.append(self.show_signin)
-        settings_window.SignIn.check()
         threading.Thread(target=lambda: GLib.idle_add(self.show_overlay_state, settings_window.overlay_state()),
                          daemon=True).start()
 
@@ -260,10 +263,8 @@ class Panel:
         self.overlay_notice.append(self.overlay_fix)
         body.append(self.overlay_notice)
 
-        self.signin_notice = Gtk.Box(visible=False)
-        self.signin_notice.add_css_class("notice")
-        self.signin_notice.append(settings_window.SignInRow())
-        body.append(self.signin_notice)
+        self.connection_notice = connection_page.Notice(lambda: self.open_settings("models"))
+        body.append(self.connection_notice)
 
         # ---- while idle: a greeting and recent tasks
         self.home = Gtk.Box(orientation=vertical, spacing=4, margin_top=14)
@@ -474,7 +475,9 @@ class Panel:
 
         links = Gtk.Box()
         self.planner_link = button("", lambda: self.open_settings("models"), "link-button")
-        self.planner_link.set_tooltip_text("The model that plans tasks. Click to change it.")
+        self.planner_dot = Gtk.Box(valign=Gtk.Align.CENTER, margin_start=8)
+        self.planner_dot.add_css_class("dot")
+        links.append(self.planner_dot)
         links.append(self.planner_link)
         links.append(Gtk.Box(hexpand=True))
         links.append(button("Quit OpenSky", self.quit_all, "link-button"))
@@ -589,6 +592,7 @@ class Panel:
         self.mic_button.set_css_classes(["talk", "on"] if mic == "listening" else ["talk"])
         self.sharing_row.set_visible(bool(self.grant))
         self.planner_link.set_label(self.planner_name())
+        self.show_connection()
 
     def planner_name(self):
         if fastdrive.settings()["engine"] != "fast":
@@ -724,11 +728,22 @@ class Panel:
         self.overlay_fix.set_label("Update" if state == "old" else "Install")
         return False
 
-    def show_signin(self, state, _words):
-        """Signed out of ChatGPT, nothing can be planned: say so here, with the way to fix it."""
-        needed = (fastdrive.settings()["engine"] != "fast"
-                  or fastdrive.provider_spec(self.selected_drive_model or DRIVE_MODEL).startswith("chatgpt:"))
-        self.signin_notice.set_visible(needed and state in ("out", "waiting"))
+    def check_connection(self, words):
+        """A task failed: say so at the model's name when the account or key is the reason."""
+        vendor = connections.active_vendor()
+        if vendor in fastdrive.KEYS:
+            why = connections.problem(vendor, 400, {"error": {"message": words}})
+            if why.title in ("Out of credit", "Key rejected"):
+                connections.Keys.publish(vendor, why)
+                return
+        connections.check_active()
+
+    def show_connection(self, *_):
+        """The dot next to the model's name: can the next task be planned? A notice when it cannot."""
+        check = self.connection_notice.refresh()
+        self.planner_dot.set_css_classes(["dot", connection_page.DOTS.get(check.state, "")])
+        self.planner_link.set_tooltip_text(f"{connections.NAMES.get(connections.active_vendor(), '')}: {check.title}. "
+                                           "Click to change the account, key or model.")
 
     def update_overlay(self):
         self.overlay_fix.set_sensitive(False)
@@ -1623,8 +1638,9 @@ class Panel:
                 self.dispatch_next(run)
                 return False
         if kind == "failed" and "not signed in" in value:
-            value = "ChatGPT is signed out, so nothing could be planned. Sign in above, then ask again."
-            settings_window.SignIn.check()
+            value = "ChatGPT is signed out, so nothing could be planned. Sign in at the top of the window, then ask again."
+        if kind == "failed":
+            self.check_connection(value)
         title = {"paused": "Paused", "stopped": "Stopped", "finished": "Answer",
                  "failed": "What happened"}[kind]
         self.indicate({"finished": "Task ended", "stopped": "Stopped", "paused": "Paused",

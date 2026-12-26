@@ -1,8 +1,7 @@
 """Settings and first-run setup (Phase 3), after Freefall's Settings and onboarding.
 
-Pages: Models, Voice, Shortcuts, Privacy, Planner. Keys go to the login keyring and only to
-the local planner process; nothing here sends anything over the network except Codex's
-own sign-in, which the user starts.
+The AI connection page lives in connection_page.py: it asks Codex about the account and each
+vendor about its own key. Nothing else here uses the network.
 """
 import json
 import shlex
@@ -19,16 +18,16 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
+import connection_page  # noqa: E402
 import fastdrive  # noqa: E402
 import speech_out  # noqa: E402
+from connections import NAMES, Keys, SignIn  # noqa: E402
 
 EXTENSION = "opensky-activity@opensky.local"
 SCHEMA = "org.gnome.shell.extensions.opensky-activity"
 SHORTCUTS = (("hold-to-talk", "Hold to talk"), ("voice-input", "Start voice input"),
              ("toggle-mic", "Microphone on or off"), ("toggle-panel", "Open or close the panel"),
              ("toggle-overlay", "Show or hide the assistant"), ("stop-task", "Stop OpenSky"))
-VENDOR_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google Gemini",
-                "openrouter": "OpenRouter", "deepseek": "DeepSeek"}
 
 
 def text(value, css=None, wrap=True, selectable=False):
@@ -184,106 +183,6 @@ def shortcut_label(accel):
 
 # ---------------------------------------------------------------- ChatGPT plan (Codex)
 
-def codex_status(timeout=8):
-    """(signed_in, words). Runs `codex login status`; never reads Codex's files."""
-    codex = fastdrive.codex_binary()
-    if not codex:
-        return False, "Codex is not installed. Install it, or use an API key."
-    try:
-        done = subprocess.run([codex, "login", "status"], capture_output=True, text=True,
-                              timeout=timeout, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
-        return False, "Codex did not answer. Try again."
-    words = (done.stdout or done.stderr).strip().splitlines()
-    if done.returncode == 0:
-        return True, "Signed in to ChatGPT through Codex."
-    if not words or "not logged in" in words[-1].lower():
-        return False, "ChatGPT is signed out."
-    return False, words[-1][:160]
-
-
-class SignIn:
-    """One ChatGPT sign-in at a time, shared by every window.
-
-    `codex login` signs the user out before it opens the browser, and a second one cancels the
-    first. Starting one per click left three browser pages that Codex rejected and a user who
-    was signed out. So: never while signed in, never twice, and the state is always shown."""
-    LIMIT = 300
-    process = None
-    starting = False
-    listeners = []
-    state = ("checking", "Checking ChatGPT sign-in…")
-
-    @classmethod
-    def publish(cls, state, words):
-        cls.state = (state, words)
-        for listener in list(cls.listeners):
-            listener(state, words)
-
-    @classmethod
-    def check(cls):
-        """Look up the sign-in without changing it."""
-        def work():
-            signed_in, words = codex_status()
-            if not cls.running():
-                later(cls.publish, "in" if signed_in else "out", words)
-        threading.Thread(target=work, daemon=True).start()
-
-    @classmethod
-    def running(cls):
-        return cls.starting or (cls.process is not None and cls.process.poll() is None)
-
-    @classmethod
-    def start(cls):
-        """Begin a sign-in unless one is open or the user already is signed in."""
-        if cls.running():
-            return
-        codex = fastdrive.codex_binary()
-        if not codex:
-            cls.publish("missing", "Codex is not installed. Use an API key instead.")
-            return
-        cls.starting = True
-        cls.publish("waiting", "Opening your browser…")
-
-        def work():
-            signed_in, words = codex_status()
-            if signed_in:
-                cls.starting = False
-                later(cls.publish, "in", words)
-                return
-            try:
-                cls.process = process = subprocess.Popen(
-                    [codex, "login"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL, start_new_session=True)
-            except OSError as exc:
-                cls.starting = False
-                later(cls.publish, "out", f"Sign-in could not start: {exc}")
-                return
-            cls.starting = False
-            later(cls.publish, "waiting", "Finish signing in on the page that just opened in your browser.")
-            try:
-                process.wait(timeout=cls.LIMIT)
-            except subprocess.TimeoutExpired:
-                process.terminate()
-                process.wait()
-            if cls.process is not process:
-                return                       # cancelled: cancel() already said so
-            cls.process = None
-            signed_in, words = codex_status()
-            if signed_in and fastdrive.BRAIN.status()["provider"].startswith("chatgpt"):
-                fastdrive.BRAIN.close()      # the next task starts a planner that is signed in
-            later(cls.publish, "in" if signed_in else "out",
-                  words if signed_in else "Sign-in did not finish. Try again, and use only the newest browser page.")
-        threading.Thread(target=work, daemon=True).start()
-
-    @classmethod
-    def cancel(cls):
-        process, cls.process = cls.process, None
-        if process and process.poll() is None:
-            process.terminate()
-        cls.publish("out", "Sign-in cancelled.")
-
-
 class SignInRow(Gtk.Box):
     """The state in words and the one button that makes sense for it."""
     def __init__(self):
@@ -363,7 +262,7 @@ class PlannerPicker:
 # ---------------------------------------------------------------- settings window
 
 class Settings:
-    PAGES = (("models", "Models", "applications-science-symbolic"),
+    PAGES = (("models", "AI connection", "network-transmit-receive-symbolic"),
              ("voice", "Voice", "audio-input-microphone-symbolic"),
              ("shortcuts", "Shortcuts", "input-keyboard-symbolic"),
              ("notes", "App notes", "document-edit-symbolic"), ("history", "History", "document-open-recent-symbolic"),
@@ -437,90 +336,9 @@ class Settings:
         panel = self.panel
         return bool(getattr(panel, "job", None) or getattr(panel, "requesting", False))
 
-    # ---- Models ------------------------------------------------------------------------
+    # ---- AI connection ------------------------------------------------------------------
     def models(self, page):
-        page.append(text("Drive engine", "heading"))
-        engine = Gtk.DropDown.new_from_strings(["Fast (Freefall brain, live screen)",
-                                                "Classic (Codex, one screenshot per step)"])
-        engine.set_selected(0 if fastdrive.settings()["engine"] == "fast" else 1)
-        picker = getattr(self.panel, "engine_picker", None)
-        engine.connect("notify::selected", lambda *_: picker.set_selected(engine.get_selected()) if picker
-                       else fastdrive.save_settings(engine="fast" if engine.get_selected() == 0 else "classic"))
-        page.append(engine)
-
-        page.append(text("Planner", "heading"))
-        page.append(text("The model that plans Fast Drive and Guide. Freefall's benchmark picks are "
-                         "marked. A Claude Pro or Max plan is not an API key: Anthropic needs a key "
-                         "from console.anthropic.com."))
-        self.planner = PlannerPicker(fastdrive.BRAIN.engine)
-        page.append(self.planner.box)
-        page.append(text("Model used on the ChatGPT plan", "heading"))
-        self.host(page, "drive_choice")
-        page.append(SignInRow())
-        SignIn.check()
-
-        page.append(text("API keys", "heading"))
-        page.append(text("Stored in your login keyring. Only the local planner process receives them."))
-        grid = Gtk.Grid(column_spacing=8, row_spacing=8)
-        self.key_entries, self.key_states = {}, {}
-        for row_index, (vendor, name) in enumerate(VENDOR_NAMES.items()):
-            grid.attach(text(name, wrap=False), 0, row_index, 1, 1)
-            entry = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True)
-            entry.set_property("placeholder-text", "Paste key to save")
-            self.key_entries[vendor] = entry
-            grid.attach(entry, 1, row_index, 1, 1)
-            self.key_states[vendor] = text("…", "dim-label", wrap=False)
-            grid.attach(self.key_states[vendor], 2, row_index, 1, 1)
-            grid.attach(action("Remove", lambda v=vendor: self.remove_key(v)), 3, row_index, 1, 1)
-        page.append(grid)
-        self.models_info = text("")
-        page.append(self.models_info)
-        actions = Gtk.Box(spacing=8, halign=Gtk.Align.END)
-        actions.append(action("Run setup again", self.setup_again))
-        actions.append(action("Save", self.save_models, "suggested-action"))
-        page.append(actions)
-        threading.Thread(target=self.show_saved_keys, daemon=True).start()
-
-    def show_saved_keys(self):
-        found = fastdrive.saved_keys(timeout=5)
-        for vendor, env in fastdrive.KEYS.items():
-            if vendor in self.key_states:
-                later(self.key_states[vendor].set_text, "Saved" if env in found else "Not set")
-
-    def remove_key(self, vendor):
-        def work():
-            with suppress(Exception):
-                fastdrive.clear_key(vendor)
-            fastdrive.BRAIN.forget_keys()
-            later(self.key_states[vendor].set_text, "Not set")
-        threading.Thread(target=work, daemon=True).start()
-
-    def save_models(self):
-        spec = self.planner.spec()
-        values = {v: e.get_text() for v, e in self.key_entries.items() if e.get_text().strip()}
-        vendor = self.planner.vendor()
-        if vendor in VENDOR_NAMES and vendor not in values and self.key_states[vendor].get_text() != "Saved":
-            self.models_info.set_text(f"Paste a {VENDOR_NAMES[vendor]} key first, or pick the ChatGPT plan.")
-            return
-        try:
-            fastdrive.save_settings(provider=spec)
-        except (OSError, ValueError) as exc:
-            self.models_info.set_text(str(exc))
-            return
-        for entry in self.key_entries.values():
-            entry.set_text("")
-
-        def store():
-            problems = []
-            for name, value in values.items():
-                try:
-                    fastdrive.save_key(name, value)
-                    later(self.key_states[name].set_text, "Saved")
-                except Exception as exc:  # locked keyring, bad paste
-                    problems.append(f"{VENDOR_NAMES[name]}: {exc}")
-            fastdrive.BRAIN.forget_keys()
-            later(self.models_info.set_text, "; ".join(problems) or "Saved. The planner restarts on the next task.")
-        threading.Thread(target=store, daemon=True).start()
+        self.connection = connection_page.Page(page, self.panel, self.host, self.setup_again)
 
     def setup_again(self):
         Onboarding(self.panel).present()
@@ -893,15 +711,8 @@ class Settings:
         self.privacy_info.set_text(f"Deleted {removed} run log{'s' if removed != 1 else ''}.")
 
     def remove_all_keys(self):
-        def work():
-            for vendor in fastdrive.KEYS:
-                with suppress(Exception):
-                    fastdrive.clear_key(vendor)
-            fastdrive.BRAIN.forget_keys()
-            for state in getattr(self, "key_states", {}).values():
-                later(state.set_text, "Not set")
-            later(self.privacy_info.set_text, "All API keys removed from the keyring.")
-        threading.Thread(target=work, daemon=True).start()
+        Keys.remove(*fastdrive.KEYS)
+        self.privacy_info.set_text("All API keys removed from the keyring.")
 
     # ---- Planner (brain diagnostics) ----------------------------------------------------
     def brain(self, page):
@@ -1024,8 +835,8 @@ class Onboarding:
         self.back.set_sensitive(self.index > 0)
         self.next.set_label("Finish" if self.index == len(self.STEPS) - 1 else "Next")
 
-    def go(self, step):
-        if step > 0 and self.STEPS[self.index] == "model" and not self.save_model():
+    def go(self, step, checked=False):
+        if step > 0 and self.STEPS[self.index] == "model" and not checked and not self.save_model():
             return
         if step > 0 and self.index == len(self.STEPS) - 1:
             self.finish()
@@ -1063,17 +874,19 @@ class Onboarding:
         except (OSError, ValueError) as exc:
             self.model_info.set_text(str(exc))
             return False
-        if key and vendor in fastdrive.KEYS:
-            self.key.set_text("")
+        if vendor in fastdrive.KEYS and key:
+            # Go on only with a key that its service accepts.
+            self.next.set_sensitive(False)
+            self.model_info.set_text(f"Checking the {NAMES[vendor]} key…")
 
-            def store():
-                try:
-                    fastdrive.save_key(vendor, key)
-                    fastdrive.BRAIN.forget_keys()
-                    later(self.model_info.set_text, f"{VENDOR_NAMES.get(vendor, vendor)} key saved to your keyring.")
-                except Exception as exc:
-                    later(self.model_info.set_text, f"Could not save the key: {exc}")
-            threading.Thread(target=store, daemon=True).start()
+            def done(saved, words):
+                self.next.set_sensitive(True)
+                self.model_info.set_text(words)
+                if saved:
+                    self.key.set_text("")
+                    self.go(1, checked=True)
+            Keys.save(vendor, key, done)
+            return False
         return True
 
     # ---- step 2: screen sharing ---------------------------------------------------------

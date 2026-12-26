@@ -30,6 +30,7 @@ window.sky.csd { border-radius: 16px; }
 .sky .dot.live { background: @os_sky; }
 .sky .dot.wait { background: @os_accent; }
 .sky .dot.bad { background: @os_bad; }
+.sky .dot.warn { background: @os_warn; }
 
 /* buttons */
 .sky button { background: @os_card; color: @os_ink; border: 1px solid @os_line_strong; border-radius: 10px;
@@ -124,6 +125,23 @@ window.sky.csd { border-radius: 16px; }
 .sky scrollbar { background: none; border: none; }
 .sky scrollbar slider { background: @os_line_strong; border-radius: 6px; }
 
+/* AI connection */
+.sky label.tile { min-width: 34px; min-height: 34px; border-radius: 11px; background: @os_accent_soft; color: @os_accent_text;
+              font-size: 15px; font-weight: 700; }
+.sky .vendor { border-bottom: 1px solid @os_line; }
+.sky .vendor:last-child { border-bottom: none; }
+.sky button.vendor-head { background: none; border-color: transparent; border-radius: 12px; padding: 9px 8px; font-weight: 400; }
+.sky button.vendor-head:hover { background: @os_hover; }
+.sky .vendor.in-use label.tile { background: @os_accent; color: @os_on_accent; }
+.sky .vendor-body { padding: 4px 8px 14px 54px; }
+.sky button.way { background: @os_base; padding: 10px 14px; font-weight: 400; }
+.sky button.way:hover { border-color: @os_accent; }
+.sky button.quiet-danger { color: @os_bad; }
+.sky label.code { font-family: monospace; font-size: 25px; font-weight: 700; letter-spacing: 3px; color: @os_ink;
+              background: @os_base; border: 1px solid @os_line_strong; border-radius: 12px; padding: 8px 18px; }
+.sky levelbar.nearly block.filled { background: @os_bad; }
+.sky levelbar trough, .sky levelbar block { min-height: 6px; }
+
 /* settings and setup */
 .sky separator { background: @os_line; }
 .sky list.pages { background: none; padding: 6px 10px; }
@@ -139,7 +157,11 @@ window.sky.csd { border-radius: 16px; }
 .sky list.boxed-list > row:selected { background: @os_accent_soft; }
 .sky .page label { font-size: 13.5px; }
 .sky .page label.title-2 { font-size: 22px; }
-.sky .page label.heading { font-size: 15px; }
+.sky .page label.heading, .sky .page label.tile { font-size: 15px; }
+.sky .page label.headline { font-size: 14px; }
+.sky .page label.caption { font-size: 12.5px; }
+.sky .page label.code { font-size: 25px; }
+.sky .page .status label { font-size: 12.5px; }
 .sky .page label.about { font-size: 13px; color: @os_ink2; }
 .sky textview, .sky textview text { background: @os_base; color: @os_ink; font-size: 12.5px; border-radius: 8px; }
 .sky .step { background: @os_line_strong; border-radius: 3px; min-height: 5px; }

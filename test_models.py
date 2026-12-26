@@ -360,54 +360,235 @@ class SettingsPages(unittest.TestCase):
         self.assertIsNotNone(settings)  # the copy in this folder is always there
         self.assertEqual(settings.get_strv("hold-to-talk"), ["<Super><Alt>space"])
 
-    def test_codex_status_without_codex(self):
-        from unittest.mock import patch
-        import settings_window as sw
-        with patch("settings_window.fastdrive.codex_binary", return_value=""):
-            self.assertFalse(sw.codex_status()[0])
+
+FAKE_CODEX = """#!/usr/bin/env python3
+import json, os, sys, threading, time
+home = os.path.dirname(os.path.abspath(__file__))
+path = lambda name: os.path.join(home, name)
+def out(message):
+    sys.stdout.write(json.dumps(message) + chr(10)); sys.stdout.flush()
+def log(word):
+    open(path("log"), "a").write(word + chr(10))
+def finish():
+    while not os.path.exists(path("approve")):
+        time.sleep(.02)
+    open(path("account"), "w").write("new@example.com")
+    out({"method": "account/login/completed", "params": {"loginId": "L", "success": True}})
+for line in sys.stdin:
+    ask = json.loads(line)
+    method, answer = ask["method"], {}
+    if "id" not in ask:
+        continue
+    if method == "account/read":
+        who = open(path("account")).read() if os.path.exists(path("account")) else ""
+        answer = {"account": {"type": "chatgpt", "email": who, "planType": "plus"} if who else None}
+    elif method == "account/rateLimits/read":
+        answer = {"rateLimits": {"primary": {"usedPercent": 30, "windowDurationMins": 300, "resetsAt": 2000000000}}}
+    elif method == "account/login/start":
+        log("login")
+        code = ask["params"]["type"] == "chatgptDeviceCode"
+        answer = {"loginId": "L", "verificationUrl": "https://x/device", "userCode": "AB-12"} if code else \\
+            {"loginId": "L", "authUrl": "https://x/login"}
+        threading.Thread(target=finish, daemon=True).start()
+    elif method == "account/logout":
+        log("logout")
+        os.path.exists(path("account")) and os.remove(path("account"))
+    out({"id": ask["id"], "result": answer})
+"""
 
 
-class ChatGPTSignIn(unittest.TestCase):
-    """`codex login` signs out first and cancels an earlier one: three clicks lost the account."""
-    def run_clicks(self, clicks, signed_in=False):
-        import tempfile, time
+class ChatGPTAccount(unittest.TestCase):
+    """Changing the account: one sign-in at a time, and the old account stays until the new one is in."""
+    def setUp(self):
+        import tempfile
         from pathlib import Path
         from unittest.mock import patch
-        import settings_window as sw
-        with tempfile.TemporaryDirectory() as folder:
-            fake, log = Path(folder) / "codex", Path(folder) / "log"
-            done = Path(folder) / "signed-in"
-            if signed_in:
-                done.touch()
-            fake.write_text(f"""#!/bin/sh
-if [ "$2" = status ]; then [ -e {done} ] && exit 0; echo "Not logged in"; exit 1; fi
-echo login >> {log}; rm -f {done}; sleep .5; touch {done}
-""")
-            fake.chmod(0o755)
-            states = []
-            with patch.object(sw.fastdrive, "codex_binary", return_value=str(fake)), \
-                    patch.object(sw.fastdrive.BRAIN, "close"), \
-                    patch.object(sw, "later", lambda function, *args: function(*args)), \
-                    patch.object(sw.SignIn, "listeners", [lambda state, words: states.append(state)]), \
-                    patch.object(sw.SignIn, "process", None):
-                for _ in range(clicks):
-                    sw.SignIn.start()
-                    time.sleep(.01)          # faster than any person
-                deadline = time.monotonic() + 5
-                while (not states or states[-1] != "in") and time.monotonic() < deadline:
-                    time.sleep(.05)
-            return states, log.read_text().split() if log.exists() else [], done.exists()
+        import connections
+        self.module, self.SignIn = connections, connections.SignIn
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        fake = self.home / "codex"
+        fake.write_text(FAKE_CODEX)
+        fake.chmod(0o755)
+        self.states, self.pages = [], []
+        for patcher in (patch.object(connections.fastdrive, "codex_binary", return_value=str(fake)),
+                        patch.object(connections, "later", lambda function, *args: function(*args)),
+                        patch.object(connections, "open_page", lambda address, private=False: self.pages.append((address, private))),
+                        patch.object(connections.fastdrive.BRAIN, "outdated", False),
+                        patch.multiple(self.SignIn, listeners=[lambda state, words: self.states.append(state)],
+                                       state=("checking", ""), account={}, codex=None, login=None, link="", code="")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def test_repeated_clicks_start_one_sign_in(self):
-        states, logins, signed_in = self.run_clicks(3)
-        self.assertEqual(logins, ["login"])
-        self.assertTrue(signed_in)
-        self.assertEqual(states[-1], "in")
+    def wait(self, test):
+        import time
+        end = time.monotonic() + 8
+        while not test() and time.monotonic() < end:
+            time.sleep(.02)
+        self.assertTrue(test(), (self.SignIn.state, self.states))
 
-    def test_already_signed_in_is_never_signed_out(self):
-        states, logins, signed_in = self.run_clicks(2, signed_in=True)
-        self.assertEqual(logins, [])
-        self.assertTrue(signed_in)
+    def signed_in(self, name="old@example.com"):
+        (self.home / "account").write_text(name)
+        self.SignIn.check()
+        self.wait(lambda: self.SignIn.account.get("email") == name)
+
+    def log(self):
+        file = self.home / "log"
+        return file.read_text().split() if file.exists() else []
+
+    def test_the_account_is_described(self):
+        self.signed_in()
+        account = self.SignIn.account
+        self.assertEqual((account["plan"], account["windows"][0][:2], account["blocked"]), ("Plus", ("5-hour limit", 30), ""))
+        self.assertEqual(self.module.chatgpt_check().state, "ok")
+
+    def test_changing_the_account(self):
+        self.signed_in()
+        for _ in range(3):                       # quick repeated clicks
+            self.SignIn.start(private=True)
+        self.wait(lambda: self.pages)
+        self.assertEqual(self.SignIn.account["email"], "old@example.com")
+        (self.home / "approve").touch()
+        self.wait(lambda: self.SignIn.account.get("email") == "new@example.com")
+        self.assertEqual((self.log(), self.pages), (["login"], [("https://x/login", True)]))
+        self.assertTrue(self.module.fastdrive.BRAIN.outdated)   # the next task gets a new planner
+
+    def test_cancelling_keeps_the_account(self):
+        self.signed_in()
+        self.SignIn.start()
+        self.wait(lambda: self.pages)
+        self.SignIn.cancel()
+        self.assertEqual((self.SignIn.state[0], self.SignIn.account["email"]), ("in", "old@example.com"))
+        self.assertFalse(self.module.fastdrive.BRAIN.outdated)
+        self.assertNotIn("logout", self.log())
+        self.SignIn.start(code=True)             # and another way can be tried at once
+        self.wait(lambda: self.SignIn.code == "AB-12")
+        self.assertEqual(self.SignIn.link, "https://x/device")
+        self.SignIn.cancel()
+
+    def test_signing_out(self):
+        self.signed_in()
+        self.SignIn.sign_out()
+        self.wait(lambda: self.SignIn.state[0] == "out")
+        self.assertEqual((self.log(), self.SignIn.account), (["logout"], {}))
+
+    def test_without_codex(self):
+        from unittest.mock import patch
+        with patch.object(self.module.fastdrive, "codex_binary", return_value=""):
+            self.SignIn.check()
+            self.wait(lambda: self.SignIn.state[0] == "missing")
+
+    def test_a_used_up_plan_is_a_warning(self):
+        full = self.module.describe({"account": {"type": "chatgpt", "email": "a@b.c", "planType": "team"}}, {
+            "ordinaryUsageAllowed": False, "rateLimits": {"credits": {"hasCredits": False, "unlimited": False},
+                                                         "secondary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": 2000000000}}})
+        self.assertIn("limit is used up until", full["blocked"])
+        paid = self.module.describe({"account": {"type": "chatgpt", "email": "a@b.c", "planType": "team"}}, {
+            "ordinaryUsageAllowed": False, "rateLimits": {"credits": {"hasCredits": True, "unlimited": False},
+                                                         "secondary": {"usedPercent": 100}}})
+        self.assertEqual(paid["blocked"], "")
+
+
+class ApiKeys(unittest.TestCase):
+    """What each vendor answers, turned into a state. A small local server plays the vendor."""
+    KEY = "secret-key-1234567890"
+
+    def setUp(self):
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from unittest.mock import patch
+        import connections
+        self.module, self.replies, self.asked = connections, {}, []
+        case = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                case.asked.append((self.command, self.path))
+                status, body = case.replies.get(self.path.split("?")[0], (404, {}))
+                self.send_response(status)
+                if status == 302:
+                    self.send_header("Location", "/stolen")
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+            do_GET = do_POST = answer
+
+            def log_message(self, *_):
+                pass
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        patcher = patch.dict(connections.BASE, {vendor: base for vendor in connections.BASE})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_good_key_lists_models_that_can_plan(self):
+        self.replies["/models"] = 200, {"data": [{"id": "gpt-6-luna"}, {"id": "text-embedding-3"}, {"id": "gpt-6-realtime"}]}
+        found = self.module.check_key("openai", self.KEY)
+        self.assertEqual((found.state, found.models), ("ok", ("gpt-6-luna",)))
+
+    def test_a_bad_key(self):
+        self.replies["/models"] = 401, {"error": {"message": "Incorrect API key provided: secr****7890", "code": "invalid_api_key"}}
+        self.assertEqual(self.module.check_key("openai", self.KEY)[:2], ("bad", "Key rejected"))
+        self.replies["/models"] = 400, {"error": {"details": [{"reason": "API_KEY_INVALID"}]}}
+        self.assertEqual(self.module.check_key("gemini", self.KEY)[:2], ("bad", "Key rejected"))
+
+    def test_openrouter_is_not_fooled_by_its_public_model_list(self):
+        self.replies["/models"] = 200, {"data": [{"id": "a/b"}]}
+        self.replies["/key"] = 401, {"error": {"message": "User not found."}}
+        self.assertEqual(self.module.check_key("openrouter", self.KEY).title, "Key rejected")
+        self.replies["/key"] = 200, {"data": {"limit_remaining": 0}}
+        self.assertEqual(self.module.check_key("openrouter", self.KEY).title, "Out of credit")
+
+    def test_a_key_without_credit(self):
+        for vendor, path, status, body in (
+                ("anthropic", "/messages", 400, {"error": {"message": "Your credit balance is too low to access the API."}}),
+                ("openai", "/responses", 429, {"error": {"code": "insufficient_quota", "message": "You exceeded your quota"}}),
+                ("deepseek", "/chat/completions", 402, {"error": {"message": "Insufficient Balance"}})):
+            self.replies = {path: (status, body)}
+            self.assertEqual(self.module.test_key(vendor, self.KEY, "m")[:2], ("bad", "Out of credit"), vendor)
+        self.replies["/user/balance"] = 200, {"is_available": False}
+        self.assertEqual(self.module.check_key("deepseek", self.KEY).title, "Out of credit")
+
+    def test_a_working_request(self):
+        self.replies["/models/m:generateContent"] = 200, {"candidates": []}
+        self.assertEqual(self.module.test_key("gemini", self.KEY, "m")[:2], ("ok", "Working"))
+        self.assertEqual(self.asked, [("POST", "/models/m:generateContent")])
+
+    def test_other_answers(self):
+        for status, title in ((404, "Model not available"), (429, "Limit reached"), (503, "OpenAI has a problem"), (403, "Not allowed")):
+            self.replies["/responses"] = status, {"error": {"message": "x " + self.KEY}}
+            found = self.module.test_key("openai", self.KEY, "m")
+            self.assertEqual(found.title, title)
+            self.assertNotIn(self.KEY, found.detail)
+
+    def test_the_key_never_follows_a_redirect(self):
+        self.replies["/models"] = 302, {}
+        self.replies["/stolen"] = 200, {"data": [{"id": "x"}]}
+        self.assertNotEqual(self.module.check_key("openai", self.KEY).state, "ok")
+        self.assertEqual([path for _m, path in self.asked], ["/models"])
+
+    def test_no_connection(self):
+        from unittest.mock import patch
+        with patch.dict(self.module.BASE, {"openai": "http://127.0.0.1:9"}):
+            self.assertEqual(self.module.check_key("openai", self.KEY).state, "offline")
+            self.assertEqual(self.module.check_local("ollama").state, "warn")   # the test server: running, no answer it knows
+
+    def test_a_rejected_key_never_replaces_the_saved_one(self):
+        import threading
+        from unittest.mock import patch
+        self.replies["/models"] = 401, {"error": {"code": "invalid_api_key"}}
+        said, done = [], threading.Event()
+        with patch.object(self.module.fastdrive, "save_key") as save, \
+                patch.object(self.module, "later", lambda function, *args: function(*args)):
+            self.module.Keys.save("openai", self.KEY, lambda ok, words: (said.append((ok, words)), done.set()))
+            self.assertTrue(done.wait(5))
+        save.assert_not_called()
+        self.assertFalse(said[0][0])
 
 
 class OverlayVersions(unittest.TestCase):

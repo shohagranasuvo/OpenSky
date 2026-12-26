@@ -229,6 +229,7 @@ class LocalDetection(unittest.TestCase):
                 {"visibility":"list","slug":"chosen","input_modalities":["text","image"]}]}))
             self.assertEqual(model_info.local_models(root), ("speech", "chosen"))
             with patch.object(background, "DRIVE_MODEL", "chosen"), \
+                 patch.object(background, "selected_model", lambda _kind, default="": default), \
                  patch("background.shutil.which", return_value="codex"):
                 self.assertIn('model="chosen"', background.command(root))
             (root/"models_cache.json").write_text("{")

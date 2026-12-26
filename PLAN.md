@@ -235,3 +235,15 @@ nested desktop and checked by screenshot.
 - Idle cost of the circle is within the noise of the shell's own; 240 tasks added 2–3 MB.
 - Not checked: tasks planned by a real model (the ChatGPT account was out of credits), so
   `mcp_e2e.py` ran with its scripted planner (15/15). `voice_e2e.py` 11/11, unit tests 257.
+
+## AI connection (26 Dec 2026)
+
+- Changing the ChatGPT account was impossible: `codex login` signs out first, so OpenSky refused
+  to start it while signed in. `connections.py` now uses `codex app-server`, which keeps the
+  account until the new sign-in is complete and also reports email, plan, limits and credits.
+- API keys only said "Saved". They are now checked with their service (free) when saved and when
+  the page opens, and **Test** sends one tiny request. OpenRouter's model list is public, so its
+  key is checked at `/key`.
+- `bench/connection_check.py` 14/14 dark and light with made-up accounts. All five services gave
+  the expected answer to an invalid key. `mcp_e2e.py` 15/15 with the real planner.
+- Not done here: completing a sign-in with a second real account, and a valid key of each service.
