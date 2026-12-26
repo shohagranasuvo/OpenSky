@@ -263,4 +263,11 @@ if __name__ == "__main__":
     choice = parser.parse_args().action
     os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{os.getuid()}/bus")
-    print("Ctrl+Alt+X registered" if shortcut(choice) else "Shortcut not registered")
+    ready = shortcut(choice)
+    if choice != "status":
+        end = time.monotonic() + 3           # settings are saved by another process
+        while ready != (choice == "install") and time.monotonic() < end:
+            time.sleep(.1)
+            ready = shortcut()
+    print("Ctrl+Alt+X registered" if ready else "Shortcut not registered")
+    raise SystemExit(choice != "status" and ready != (choice == "install"))
