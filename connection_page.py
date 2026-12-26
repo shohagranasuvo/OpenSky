@@ -12,6 +12,9 @@ import connections  # noqa: E402
 import fastdrive  # noqa: E402
 from connections import SERVER, Check, Keys, SignIn  # noqa: E402
 
+THINKING = "More thinking helps with hard tasks, and every step takes longer."
+NO_LEVELS = ("OpenSky cannot set a level for this model. Use a ChatGPT or Antigravity account below "
+             "to choose Low, Medium, High or Extra high.")
 LEVELS = {"": "Model's own", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Maximum"}
 DOTS = {"ok": "ready", "checking": "live", "warn": "warn", "bad": "bad"}
 
@@ -126,7 +129,7 @@ class Page:
         self.thinking = Gtk.DropDown.new_from_strings([""])
         self.thinking.connect("notify::selected", self.pick_level)
         name = text("Thinking", "label", wrap=False)
-        note = text("More thinking helps with hard tasks, and every step takes longer.", "caption")
+        note = self.thinking_note = text(THINKING, "caption")
         both = column(name, note, spacing=1)
         both.set_hexpand(True)
         self.thinking_row = row(both, self.thinking, spacing=12)
@@ -244,7 +247,8 @@ class Page:
         levels, now = list(fastdrive.efforts(spec)), fastdrive.effort(spec)
         if levels and spec.startswith((SERVER, "lmstudio")):
             levels.insert(0, "")                  # a server's model may know no levels: send none
-        self.thinking_row.set_visible(bool(levels))
+        self.thinking.set_visible(bool(levels))   # the row stays and says why there is no choice
+        self.thinking_note.set_text(THINKING if levels else NO_LEVELS)
         self.filling = True
         if levels != self.levels:
             self.levels = levels

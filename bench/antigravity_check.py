@@ -107,6 +107,11 @@ def main():
         time.sleep(2)
         page = panel.settings_window.connection
         titles = lambda: [page.thinking.get_model().get_string(i) for i in range(page.thinking.get_model().get_n_items())]
+        on_main(lambda: (fastdrive.save_settings(provider="gemini:gemini-3.1-flash-lite"), page.show_level()))
+        check("an API-key model says why it has no level", page.thinking_row.get_visible() and not page.thinking.get_visible()
+              and "cannot set a level" in page.thinking_note.get_text())
+        shot("0-no-level")
+        on_main(lambda: (fastdrive.save_settings(provider=""), page.show_level()))
         check("GPT-6.3-Astra offers its five levels", titles() == ["Low", "Medium", "High", "Extra high", "Maximum"], titles())
         check("and starts at Low", page.levels[page.thinking.get_selected()] == "low")
         on_main(page.thinking.set_selected, 3)
