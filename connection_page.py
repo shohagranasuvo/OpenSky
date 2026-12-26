@@ -1,4 +1,6 @@
 """Settings > AI connection: the ChatGPT account, API keys and local models, each with its live state."""
+from urllib.parse import urlsplit
+
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -6,7 +8,7 @@ from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
 import connections  # noqa: E402
 import fastdrive  # noqa: E402
-from connections import Check, Keys, SignIn  # noqa: E402
+from connections import SERVER, Check, Keys, SignIn  # noqa: E402
 
 DOTS = {"ok": "ready", "checking": "live", "warn": "warn", "bad": "bad"}
 
@@ -130,9 +132,16 @@ class Page:
         choices = {c["vendor"]: c for c in fastdrive.model_choices(fastdrive.BRAIN.engine)}
         self.keys = column(spacing=0)
         for vendor in fastdrive.KEYS:
-            self.rows[vendor] = Vendor(self, vendor, choices.get(vendor, {}))
-            self.keys.append(self.rows[vendor])
+            if vendor != SERVER:
+                self.rows[vendor] = Vendor(self, vendor, choices.get(vendor, {}))
+                self.keys.append(self.rows[vendor])
         page.append(self.keys)
+
+        page.append(text("Your own server", "heading"))
+        page.append(text("A model on an online GPU, or a service such as NVIDIA or Groq. OpenSky sends it pictures of your "
+                         "screen: use only a server you trust, protected with a key."))
+        self.rows[SERVER] = Server(self)
+        page.append(self.rows[SERVER])
 
         page.append(text("Models on this computer", "heading"))
         page.append(text("Free and private: your screen never leaves this computer. Needs a model that can see images."))
@@ -189,7 +198,9 @@ class Page:
         self.now_tile.set_text(name[:1])
         label = self.panel.planner_name() if hasattr(self.panel, "planner_name") else ""
         self.now_name.set_text(f"{name} · {label}" if label and label.lower() != vendor else name)
-        if vendor in fastdrive.KEYS and check.state == "none":
+        if vendor == SERVER and check.state == "none":
+            check = Check("bad", "Needs an address", "Add your server's address below, or use the ChatGPT account.")
+        elif vendor in fastdrive.KEYS and check.state == "none":
             check = Check("bad", "Needs a key", f"Add a {name} key below, or use the ChatGPT account.")
         elif vendor == "chatgpt" and check.state == "none":
             check = Check("bad", check.title, "Sign in below, or use an API key.")
@@ -413,10 +424,10 @@ class Vendor(Gtk.Box):
         self.model_row = row(text("Model", "caption", wrap=False), self.pick, self.use_button)
 
         self.test = button("Test", lambda: Keys.test(vendor, self.model()))
-        self.test.set_tooltip_text("Sends one very small request to the chosen model" + ("" if self.local else ". It costs a fraction of a cent."))
+        self.test.set_tooltip_text("Sends one very small request to the chosen model" + ("" if self.local or vendor == SERVER else ". It costs a fraction of a cent."))
         self.get = Gtk.Button(label=f"Get {self.name}" if self.local else "Get a key", valign=Gtk.Align.CENTER)
         self.get.connect("clicked", lambda *_: connections.open_page(connections.KEY_PAGES[vendor]))
-        self.remove_button = sure("Remove key", "Remove it?", lambda: Keys.remove(vendor))
+        self.remove_button = sure("Remove server" if vendor == SERVER else "Remove key", "Remove it?", lambda: Keys.remove(vendor))
         self.again = button("Check again", lambda: Keys.check(vendor))
         inside = column(self.model_row, self.key_row, self.words, row(self.test, self.again, self.get, self.remove_button), spacing=10)
         inside.add_css_class("vendor-body")
@@ -501,6 +512,70 @@ class Vendor(Gtk.Box):
         self.entry.set_property("placeholder-text", f"Paste a new {self.name} key to replace it" if ready else f"Paste your {self.name} key")
 
 
+class Server(Vendor):
+    """A server by its address, with a key or without one, and any model it offers."""
+    def __init__(self, owner):
+        self.address = Gtk.Entry(placeholder_text="https://name.trycloudflare.com/v1", hexpand=True)
+        self.typed = Gtk.Entry(placeholder_text="Model name", hexpand=True)
+        super().__init__(owner, SERVER, {})
+        self.service = Gtk.DropDown.new_from_strings([name for name, _address in connections.SERVICES])
+        self.service.set_hexpand(True)
+        inside = self.more.get_child()
+        inside.prepend(row(text("Address", "caption", wrap=False), self.address))
+        inside.prepend(row(text("Service", "caption", wrap=False), self.service))
+        saved = fastdrive.settings()["server"]
+        self.address.set_text(saved)
+        known = [address for _name, address in connections.SERVICES]
+        self.service.set_selected(known.index(saved) if saved in known else 0)
+        self.service.connect("notify::selected", lambda *_: self.address.set_text(known[self.service.get_selected()]))
+        inside.reorder_child_after(self.key_row, self.address.get_parent())
+        inside.reorder_child_after(self.words, self.key_row)
+        self.model_row.insert_child_after(self.typed, self.pick)
+        self.typed.connect("changed", lambda *_: self.refresh())
+        for entry in (self.address, self.entry):
+            entry.connect("changed", lambda *_: self.can_save())
+        self.address.connect("activate", lambda *_: self.save())
+        self.can_save()
+        self.refresh()
+
+    def can_save(self):
+        self.save_button.set_sensitive(bool(self.address.get_text().strip()))
+
+    def model(self):
+        return super().model() or self.typed.get_text().strip()
+
+    def ready(self):
+        return bool(fastdrive.settings()["server"])
+
+    def save(self):
+        self.save_button.set_sensitive(False)
+        tell(self.words, "Looking for the server…")
+
+        def done(saved, words):
+            tell(self.words, words)
+            if saved:
+                self.entry.set_text("")
+                self.address.set_text(fastdrive.settings()["server"])
+            self.can_save()
+            self.refresh()
+        Keys.save_server(self.address.get_text(), self.entry.get_text(), done)
+
+    def refresh(self):
+        super().refresh()
+        ready, listed = self.ready(), bool(self.names)
+        self.model_row.set_visible(ready)
+        self.pick.set_visible(listed)
+        self.typed.set_visible(not listed)        # a server that lists nothing: type the name
+        self.use_button.set_sensitive(not self.used() and bool(self.model()))
+        self.test.set_visible(ready)
+        self.test.set_sensitive(bool(self.model()) and Keys.get(SERVER).state != "checking")
+        self.get.set_visible(False)
+        self.entry.set_property("placeholder-text", "New key or password" if Keys.hints.get(SERVER) else "Key or password, if the server has one")
+        if ready:
+            host = urlsplit(fastdrive.settings()["server"]).netloc
+            tell(self.detail, " · ".join(filter(None, (host, self.detail.get_text()))))
+
+
 class Notice(Gtk.Box):
     """In the main window: only when the next task could not be planned, with the way to fix it."""
     def __init__(self, open_page):
@@ -524,7 +599,8 @@ class Notice(Gtk.Box):
             or (check.state == "none" and (vendor in fastdrive.KEYS and vendor in Keys.results or
                                            vendor == "chatgpt" or vendor in connections.LOCAL and vendor in Keys.results))
         self.set_visible(needed)
-        self.words.set_text(check.detail if waiting or out else f"No {name} key yet, so nothing can be planned."
+        self.words.set_text(check.detail if waiting or out else "Your server has no address yet, so nothing can be planned." if vendor == SERVER and check.state == "none" else
+                            f"No {name} key yet, so nothing can be planned."
                             if vendor in fastdrive.KEYS and check.state == "none" else check.detail or check.title)
         self.sign_in.set_visible(out)
         if waiting and not self.stop.get_visible():   # a quick second click on Sign in must not cancel it

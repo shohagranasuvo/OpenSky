@@ -27,6 +27,7 @@ import threading
 import time
 from contextlib import suppress
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import permissions
 from background import Job
@@ -43,12 +44,30 @@ SCROLL_PX_PER_STEP = 60             # one wheel notch, in screenshot pixels
 SETTLE = .12                        # after a line that changes the UI, before the next line runs
 SETTLES = {"press", "click", "double", "drag", "open"}
 KEYS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY",
-        "openrouter": "OPENROUTER_API_KEY", "deepseek": "DEEPSEEK_API_KEY"}
+        "openrouter": "OPENROUTER_API_KEY", "deepseek": "DEEPSEEK_API_KEY",
+        "openai-compatible": "OPENAI_COMPATIBLE_API_KEY"}
+SERVER = "openai-compatible"        # a server of the user's own, or any service with the same interface
 DEFAULT_PROVIDER = "chatgpt:"       # the ChatGPT plan through the user's Codex CLI, no key
-SPEC = re.compile(r"(chatgpt|openai|anthropic|gemini|openrouter|deepseek|ollama|lmstudio):[A-Za-z0-9._:/@+-]{0,120}")
+SPEC = re.compile(r"(chatgpt|openai-compatible|openai|anthropic|gemini|openrouter|deepseek|ollama|lmstudio):[A-Za-z0-9._:/@+-]{0,120}")
 
 
 # ---------------------------------------------------------------- settings and keys
+
+def valid_server(address):
+    """The address when keys and screenshots may go there: https, or this computer. Else ""."""
+    if not isinstance(address, str) or len(address) > 300 or any(c.isspace() for c in address):
+        return ""
+    try:
+        parts = urlsplit(address)
+        parts.port
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc or parts.query or parts.fragment:
+        return ""
+    if parts.scheme == "http" and parts.hostname not in ("localhost", "127.0.0.1", "::1"):
+        return ""
+    return address.rstrip("/")
+
 
 def settings():
     try:
@@ -57,7 +76,7 @@ def settings():
         data = {}
     engine = data.get("engine") if data.get("engine") in ("fast", "classic") else "fast"
     provider = data.get("provider") if isinstance(data.get("provider"), str) and SPEC.fullmatch(data["provider"]) else ""
-    return {"engine": engine, "provider": provider,
+    return {"engine": engine, "provider": provider, "server": valid_server(data.get("server")),
             "speak": data.get("speak") is True,          # spoken replies, off by default
             "private": data.get("private") is True,      # Private mode: one app only
             "agents": data.get("agents") is True,        # other AI apps may give tasks (agent_door.py)
@@ -71,7 +90,9 @@ def save_settings(**changes):
     for flag in ("speak", "onboarded", "private", "agents"):
         if flag in changes and not isinstance(changes[flag], bool):
             raise ValueError(f"{flag} must be true or false.")
-    unknown = set(changes) - {"engine", "provider", "speak", "onboarded", "private", "agents"}
+    if changes.get("server") and not valid_server(changes["server"]):
+        raise ValueError("Use an https:// address.")
+    unknown = set(changes) - {"engine", "provider", "server", "speak", "onboarded", "private", "agents"}
     if unknown:
         raise ValueError("Unknown setting: " + ", ".join(sorted(unknown)))
     if changes.get("provider") and not SPEC.fullmatch(changes["provider"]):
@@ -343,8 +364,13 @@ class Brain:
     def ensure(self, provider, cancel=None):
         if self.keys is None:
             self.keys = saved_keys()
-        keys = self.keys
-        signature = (provider, tuple(sorted((n, hashlib.sha256(k.encode()).hexdigest()) for n, k in keys.items())))
+        custom = provider.startswith(SERVER + ":")
+        server = settings()["server"] if custom else ""
+        if custom and not server:
+            raise RuntimeError("Your own server has no address yet. Add it in Settings > AI connection.")
+        # The server's key goes to that server only.
+        keys = {n: k for n, k in self.keys.items() if custom or n != KEYS[SERVER]}
+        signature = (provider, server, tuple(sorted((n, hashlib.sha256(k.encode()).hexdigest()) for n, k in keys.items())))
         with self.lock:
             if self.proc and self.proc.poll() is None and self.signature == signature and not self.outdated:
                 return self.url, self.token
@@ -366,6 +392,8 @@ class Brain:
                 # Tests: Freefall allows one acting agent per home folder. A benchmark must
                 # not block, or be blocked by, the user's own running OpenSky.
                 env["HOME"] = home
+            if custom:
+                env["FREEFALL_OPENAI_COMPATIBLE_BASE_URL"] = server
             env.update(keys, FREEFALL_OWNER_TOKEN=token, FREEFALL_OWNER_BRAIN=url, PYTHONUNBUFFERED="1",
                        FREEFALL_DATA_DIR=str(notes_dir()),
                        # Freefall ends a task after 2 minutes or 10 rounds. Long tasks need more:

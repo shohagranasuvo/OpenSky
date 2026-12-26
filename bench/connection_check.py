@@ -12,6 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "bench"), str(ROOT)]
 import nested  # noqa: E402
+from fake_server import KEY, FakeServer  # noqa: E402
 
 THEME = "light" if "light" in sys.argv else "dark"
 out = ROOT / "bench/results/connection" / THEME
@@ -41,7 +42,12 @@ def main():
               "credits": "", "windows": [("5-hour limit", 34, now + 7200), ("Weekly limit", 92, now + 300000)]}
     models = {"openai": ("gpt-6-luna", "gpt-6.3-astra"), "anthropic": ("claude-haiku-5-5", "claude-sonnet-5-5")}
 
+    server = FakeServer()
+    real = {name: getattr(connections, name) for name in ("check_key", "test_key")}
+
     def fake_check(vendor, key):
+        if vendor == connections.SERVER:
+            return real["check_key"](vendor, key)
         time.sleep(.3)
         if vendor in connections.LOCAL:
             return Check("ok", "Running", "1 model. Nothing leaves this computer.", ("qwen3-vl:8b",)) if vendor == "ollama" else \
@@ -53,7 +59,8 @@ def main():
         return Check("ok", "Key accepted", "", models.get(vendor, ("model-one",)))
     replaced = [patch.object(connections, "read_account", lambda refresh=False: dict(person)),
                 patch.object(connections, "check_key", fake_check),
-                patch.object(connections, "test_key", lambda vendor, key, model: Check("ok", "Working", f"{model} answered in 0.8 s.")
+                patch.object(connections, "test_key", lambda vendor, key, model: real["test_key"](vendor, key, model)
+                             if vendor == connections.SERVER else Check("ok", "Working", f"{model} answered in 0.8 s.")
                              if vendor != "deepseek" else connections.problem(vendor, 402, {})),
                 patch.object(fastdrive, "load_key", lambda vendor: store.get(vendor, "")),
                 patch.object(fastdrive, "save_key", store.__setitem__),
@@ -133,6 +140,46 @@ def main():
         scroll(0)
         shot("8-top")
         check("the main window names the model", "haiku" in panel.planner_link.get_label().lower(), panel.planner_link.get_label())
+        own = rows[connections.SERVER]
+        chip = lambda: own.chip.words.get_text()
+
+        def connect(address, key=""):
+            on_main(own.open, True)
+            on_main(own.address.set_text, address)
+            on_main(own.entry.set_text, key)
+            on_main(own.save)
+            time.sleep(1)
+            return own.words.get_text()
+        words = connect("http://gpu.example.com")
+        check("an unencrypted address is refused", "https://" in words and not own.ready(), words)
+        words = connect(server.address, "wrong-password")
+        check("a wrong password is not saved", "another key" in words and connections.SERVER not in store, words)
+        scroll(1010)
+        shot("12-server-refused")
+        words = connect(server.address, KEY)
+        check("the server is found, also without /v1", fastdrive.settings()["server"] == server.address + "/v1" and
+              own.names == ["blind", "sees"], (words, own.names))
+        on_main(own.pick.set_selected, 0)
+        on_main(own.test.emit, "clicked")
+        time.sleep(1)
+        check("a model that cannot see is found out", chip() == "Cannot see images", chip())
+        shot("13-server-blind")
+        on_main(own.pick.set_selected, 1)
+        on_main(own.use)
+        on_main(own.test.emit, "clicked")
+        time.sleep(1)
+        check("a model that sees works", chip() == "Working" and fastdrive.settings()["provider"] == "openai-compatible:sees", chip())
+        shot("14-server-in-use")
+        connect(server.address.replace("127.0.0.1", "localhost"))
+        check("another host never gets the saved key", server.keys[-1] == "" and store.get(connections.SERVER) == KEY, server.keys[-2:])
+        server.close()
+        on_main(connections.Keys.check, connections.SERVER)
+        time.sleep(1)
+        check("a stopped server is announced", chip() == "Not reachable" and panel.connection_notice.get_visible(), chip())
+        on_main(connections.Keys.remove, connections.SERVER)
+        time.sleep(.6)
+        check("removing it forgets address and key", not own.ready() and connections.SERVER not in store)
+        on_main(lambda: fastdrive.save_settings(provider="anthropic:claude-haiku-5-5"))
         on_main(connections.Keys.remove, "anthropic")
         time.sleep(.6)
         on_main(panel.settings_window.window.close)

@@ -247,3 +247,11 @@ nested desktop and checked by screenshot.
 - `bench/connection_check.py` 14/14 dark and light with made-up accounts. All five services gave
   the expected answer to an invalid key. `mcp_e2e.py` 15/15 with the real planner.
 - Not done here: completing a sign-in with a second real account, and a valid key of each service.
+
+### Your own server (26 Dec 2026)
+
+- `openai-compatible:<model>` with a saved address (https, or this computer) and an optional key.
+  The planner gets that key only when it plans with that server.
+- Test sends a small red picture: a model that cannot name the colour is not offered as working.
+- `bench/connection_check.py` 22/22 and `bench/server_check.py` 4/4, both with a stand-in server.
+- Not done here: a run with a real online GPU or a valid key of NVIDIA, Groq, Hugging Face or Mistral.

@@ -11,24 +11,34 @@ import json
 import os
 import queue
 import re
+import struct
 import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
+from base64 import b64encode
 from contextlib import suppress
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 from gi.repository import Gio, GLib
 
 import fastdrive
+from fastdrive import SERVER
 
 NAMES = {"chatgpt": "ChatGPT", "anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google Gemini",
-         "openrouter": "OpenRouter", "deepseek": "DeepSeek", "ollama": "Ollama", "lmstudio": "LM Studio"}
+         "openrouter": "OpenRouter", "deepseek": "DeepSeek", "ollama": "Ollama", "lmstudio": "LM Studio",
+         SERVER: "Your server"}
 LOCAL = {"ollama": "http://127.0.0.1:11434/v1", "lmstudio": "http://127.0.0.1:1234/v1"}
 BASE = {"anthropic": "https://api.anthropic.com/v1", "openai": "https://api.openai.com/v1",
         "gemini": "https://generativelanguage.googleapis.com/v1beta", "openrouter": "https://openrouter.ai/api/v1",
         "deepseek": "https://api.deepseek.com", **LOCAL}
+# Services that speak the same language as an own server.
+SERVICES = (("Your own server, such as an online GPU", ""), ("NVIDIA NIM", "https://integrate.api.nvidia.com/v1"),
+            ("Groq", "https://api.groq.com/openai/v1"), ("Hugging Face", "https://router.huggingface.co/v1"),
+            ("Mistral", "https://api.mistral.ai/v1"))
 KEY_PAGES = {"anthropic": "https://console.anthropic.com/settings/keys", "openai": "https://platform.openai.com/api-keys",
              "gemini": "https://aistudio.google.com/apikey", "openrouter": "https://openrouter.ai/settings/keys",
              "deepseek": "https://platform.deepseek.com/api_keys", "ollama": "https://ollama.com/download",
@@ -73,10 +83,10 @@ def _headers(vendor, key):
     return {"Authorization": "Bearer " + key} if key else {}
 
 
-def request(vendor, path, key="", body=None, timeout=15):
+def request(vendor, path, key="", body=None, timeout=15, base=""):
     """(status, parsed answer). Raises OSError when the vendor cannot be reached."""
     data = json.dumps(body).encode() if body is not None else None
-    ask = urllib.request.Request(BASE[vendor] + path, data=data, headers={
+    ask = urllib.request.Request((base or BASE.get(vendor) or fastdrive.settings()["server"]) + path, data=data, headers={
         "User-Agent": "OpenSky/1", "Accept": "application/json", **({"Content-Type": "application/json"} if data else {}),
         **_headers(vendor, key)})
     try:
@@ -98,12 +108,19 @@ def problem(vendor, status, answer, key=""):
         answer = answer[0] if answer else {}
     error = answer.get("error") if isinstance(answer, dict) else None
     raw = json.dumps(error or answer).lower()
-    words = str((error.get("message") if isinstance(error, dict) else error) or "")
+    words = str((error.get("message") if isinstance(error, dict) else error) or
+                (answer.get("detail") if isinstance(answer, dict) else "") or "")
     if key:
         words = words.replace(key, "the key")
     words = " ".join(re.sub(r"\S*\*{3,}\S*", "the key", words).split())[:180]
     if status == 402 or re.search(r"insufficient_quota|credit balance is too low|insufficient (balance|credit)|billing_not_active", raw):
         return Check("bad", "Out of credit", f"{name} knows this key, but its account has no credit left. Add credit there, then test again.")
+    if vendor == SERVER:
+        if status == 401:
+            return Check("bad", "Key rejected", "The server wants another key or password.")
+        if status >= 500:
+            return Check("bad", "Server not ready", "The address answers, but the model server behind it does not. "
+                                                    "An online GPU may have stopped: start it again.")
     if status == 401 or "api_key_invalid" in raw or "invalid_api_key" in raw or "authentication_error" in raw:
         return Check("bad", "Key rejected", f"{name} does not accept this key. It may be mistyped, deleted or expired.")
     if status == 404 or "model_not_found" in raw:
@@ -118,6 +135,9 @@ def problem(vendor, status, answer, key=""):
 
 
 def _offline(vendor):
+    if vendor == SERVER:
+        return Check("bad", "Not reachable", "Nothing answers at this address. An online GPU stops after some hours: "
+                                             "start it again, and paste the new address if it changed.")
     return Check("offline", "No connection", f"Could not reach {NAMES[vendor]}. Check your internet connection.")
 
 
@@ -135,6 +155,8 @@ def model_list(vendor, answer):
 def check_key(vendor, key):
     """Ask the vendor about the key. Uses no model and costs nothing."""
     try:
+        if vendor == SERVER:
+            return check_server(fastdrive.settings()["server"], key)
         if vendor in LOCAL:
             return check_local(vendor)
         if not key:
@@ -169,6 +191,46 @@ def check_key(vendor, key):
         return _offline(vendor)
 
 
+def clean_address(words):
+    """An address as people paste it, made ready to use. Raises ValueError in plain words."""
+    words = words.strip()
+    if words and "://" not in words:
+        words = ("http://" if re.match(r"(localhost|127\.0\.0\.1)(:|/|$)", words) else "https://") + words
+    words = re.sub(r"/(chat/completions|models)/?$", "", words).rstrip("/")
+    if words.startswith("http://") and not fastdrive.valid_server(words):
+        raise ValueError("Use the https:// address. With http:// anyone on the way could see your screen.")
+    if not fastdrive.valid_server(words):
+        raise ValueError("Paste the server's address, for example https://name.trycloudflare.com/v1")
+    return words
+
+
+def find_server(address, key):
+    """(address that answers, Check). People often leave out the /v1 at the end."""
+    found = check_server(address, key)
+    if found.title == "Not an AI server" and not address.endswith("/v1"):
+        longer = check_server(address + "/v1", key)
+        if longer.title != "Not an AI server":
+            return address + "/v1", longer
+    return address, found
+
+
+def check_server(address, key):
+    if not address:
+        return Check("none", "Not set")
+    try:
+        status, answer = request(SERVER, "/models", key, base=address, timeout=20)
+    except (OSError, ValueError):
+        return _offline(SERVER)
+    if status == 200 and isinstance(answer, dict) and isinstance(answer.get("data"), list):
+        models = model_list(SERVER, answer)
+        if not models:
+            return Check("warn", "No models", "The server runs but has no model yet.")
+        return Check("ok", "Server found", f"{len(models)} model{'s' if len(models) != 1 else ''}. Choose one and test it.", models)
+    if status in (200, 404, 405) or 300 <= status < 400:
+        return Check("bad", "Not an AI server", "Something answers here, but not with an OpenAI-compatible interface.")
+    return problem(SERVER, status, answer, key)
+
+
 def check_local(vendor):
     try:
         status, answer = request(vendor, "/models", timeout=3)
@@ -182,8 +244,47 @@ def check_local(vendor):
     return Check("ok", "Running", f"{len(models)} model{'s' if len(models) != 1 else ''}. Nothing leaves this computer.", models)
 
 
+def red_square():
+    """A small red PNG: a model that names its colour can see."""
+    def part(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    pixels = zlib.compress((b"\0" + b"\xff\0\0" * 128) * 128)
+    raw = b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 128, 128, 8, 2, 0, 0, 0)) + part(b"IDAT", pixels) + part(b"IEND", b"")
+    return "data:image/png;base64," + b64encode(raw).decode()
+
+
+def test_eyes(vendor, key, model):
+    """For servers that may run any model: one small picture, because planning needs screenshots."""
+    body = {"model": model, "max_tokens": 400, "messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": red_square()}},
+        {"type": "text", "text": "Which colour fills this picture? Answer with one word."}]}]}
+    started = time.monotonic()
+    try:
+        status, answer = request(vendor, "/chat/completions", key, body, timeout=120)
+    except (OSError, ValueError):
+        return _offline(vendor)
+    blind = Check("bad", "Cannot see images", f"{model} answers, but does not read screenshots. Choose a vision model.")
+    if status != 200 or not isinstance(answer, dict) or answer.get("error"):
+        raw = json.dumps(answer).lower()
+        if status in (400, 415, 422, 500) and re.search(r"image|vision|multimodal|mmproj|content must be a string|str_type", raw):
+            return blind
+        return problem(vendor, status if status != 200 else 500, answer, key)
+    message = ((answer.get("choices") or [{}])[0] or {}).get("message") or {}
+    words = " ".join(str(message.get(name) or "") for name in ("content", "reasoning_content", "reasoning")).lower()
+    took = time.monotonic() - started
+    if not words.strip():
+        return Check("warn", "Empty answer", f"{model} answered without words. Try another model.")
+    if not re.search(r"\bred\b|#ff0000|scarlet|crimson", words):
+        return blind
+    if took > 12:
+        return Check("warn", "Works, but slow", f"{model} needed {took:.0f} s for one picture. A task takes many.")
+    return Check("ok", "Working", f"{model} sees pictures and answered in {took:.1f} s.")
+
+
 def test_key(vendor, key, model):
     """One tiny real request: proves key, credit and model together."""
+    if vendor == SERVER or vendor in LOCAL:
+        return test_eyes(vendor, key, model)
     hello = "Reply with OK."
     chat = {"model": model, "messages": [{"role": "user", "content": hello}]}
     path, body = {
@@ -194,7 +295,7 @@ def test_key(vendor, key, model):
     }.get(vendor, ("/chat/completions", dict(chat, max_tokens=16)))
     started = time.monotonic()
     try:
-        status, answer = request(vendor, path, key, body, timeout=90 if vendor in LOCAL else 40)
+        status, answer = request(vendor, path, key, body, timeout=40)
     except (OSError, ValueError):
         return _offline(vendor)
     if status != 200 or (isinstance(answer, dict) and answer.get("error")):
@@ -567,7 +668,7 @@ class Keys:
 
     @classmethod
     def test(cls, vendor, model):
-        cls._run(vendor, lambda key: test_key(vendor, key, model) if key or vendor in LOCAL else check_key(vendor, key))
+        cls._run(vendor, lambda key: test_key(vendor, key, model) if key or vendor in LOCAL or vendor == SERVER else check_key(vendor, key))
 
     @classmethod
     def save(cls, vendor, key, done):
@@ -599,8 +700,51 @@ class Keys:
         background(work)
 
     @classmethod
+    def save_server(cls, address, key, done):
+        """Store an own server's address once something answers there. A saved key belongs to its
+        address: with another host it is forgotten, never sent along."""
+        try:
+            address = clean_address(address)
+        except ValueError as error:
+            done(False, str(error))
+            return
+        key = key.strip()
+        if key and (not key.isprintable() or len(key) > 400 or any(c.isspace() for c in key)):
+            done(False, "Paste the whole key without spaces.")
+            return
+
+        def work():
+            before = fastdrive.settings()["server"]
+            same = urlsplit(before).netloc == urlsplit(address).netloc
+            used = key or (fastdrive.load_key(SERVER) if same else "")
+            final, result = find_server(address, used)
+            if result.title in ("Not an AI server", "Key rejected", "Not reachable"):
+                later(done, False, "Not saved. " + result.detail)
+                return
+            try:
+                if key:
+                    fastdrive.save_key(SERVER, key)
+                elif not same:
+                    fastdrive.clear_key(SERVER)
+                fastdrive.save_settings(server=final)
+            except Exception as error:
+                later(done, False, f"Could not save it: {error}"[:200])
+                return
+            fastdrive.BRAIN.forget_keys()
+
+            def show():
+                cls.turns[SERVER] = cls.turns.get(SERVER, 0) + 1
+                cls.hints[SERVER] = used[-4:] if len(used) > 12 else ""
+                cls.publish(SERVER, result)
+                done(True, "Saved. " + ("" if same or key or not before else "The earlier server's key was forgotten. ") + result.detail)
+            later(show)
+        background(work)
+
+    @classmethod
     def remove(cls, *vendors):
         def work():
+            if SERVER in vendors:
+                fastdrive.save_settings(server="")
             for vendor in vendors:
                 fastdrive.clear_key(vendor)
             fastdrive.BRAIN.forget_keys()

@@ -163,6 +163,7 @@ bench/isolated.sh bench/lifecycle.py                 # launch, minimize, close t
 bench/isolated.sh bench/orb_check.py [light]         # the circle: every look, dragging, clicks, idle cost
 bench/isolated.sh bench/ui_check.py [light]          # screenshots of the window and all settings
 bench/isolated.sh bench/connection_check.py [light]  # accounts and keys in every state, made-up data
+bench/isolated.sh bench/server_check.py              # a real Drive task planned by "your own server"
 bench/isolated.sh bench/overlay_check.py             # pointer, Guide drawings, shortcuts, questions
 bench/isolated.sh bench/overlay_check.py --fallback  # the window used on KDE, Hyprland, XFCE
 bench/isolated.sh bench/overlay_e2e.py               # the real app with real Codex tasks

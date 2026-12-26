@@ -490,6 +490,74 @@ class ChatGPTAccount(unittest.TestCase):
         self.assertEqual(paid["blocked"], "")
 
 
+class OwnServer(unittest.TestCase):
+    """A model server by its address, such as an online GPU."""
+    def setUp(self):
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import connections
+        self.module, self.answers, self.keys = connections, {}, []
+        case = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                case.keys.append(self.headers.get("Authorization"))
+                status, body = case.answers.get(self.path, (404, {}))
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+            do_GET = do_POST = answer
+
+            def log_message(self, *_):
+                pass
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.address = f"http://127.0.0.1:{server.server_port}"
+
+    def test_only_safe_addresses(self):
+        import fastdrive
+        for good in ("https://a.example/v1", "http://localhost:8000/v1", "http://127.0.0.1:1/v1"):
+            self.assertEqual(fastdrive.valid_server(good), good)
+        for bad in ("http://a.example/v1", "http://localhost.evil.example", "https://u:p@a.example", "ftp://a.example",
+                    "https://a.example/?key=1", "https://a.example:port", "https://a b", "", None):
+            self.assertEqual(fastdrive.valid_server(bad), "", bad)
+
+    def test_pasted_addresses(self):
+        clean = self.module.clean_address
+        self.assertEqual(clean(" a.example/v1/chat/completions "), "https://a.example/v1")
+        self.assertEqual(clean("localhost:8000/v1/"), "http://localhost:8000/v1")
+        for bad in ("http://a.example/v1", "", "hello there"):
+            with self.assertRaises(ValueError):
+                clean(bad)
+
+    def test_a_server_without_a_key_and_without_v1(self):
+        self.answers["/v1/models"] = 200, {"data": [{"id": "qwen-vl"}]}
+        address, found = self.module.find_server(self.address, "")
+        self.assertEqual((address, found.state, found.models), (self.address + "/v1", "ok", ("qwen-vl",)))
+        self.assertEqual(set(self.keys), {None})
+
+    def test_a_tunnel_whose_model_server_stopped(self):
+        self.answers["/models"] = 530, {}
+        self.assertEqual(self.module.check_server(self.address, "")[:2], ("bad", "Server not ready"))
+
+    def test_only_a_model_that_sees_is_working(self):
+        from unittest.mock import patch
+        def test(status, body):
+            self.answers["/chat/completions"] = status, body
+            with patch.object(self.module.fastdrive, "settings", lambda: {"server": self.address}):
+                return self.module.test_key(self.module.SERVER, "", "m").title
+        says = lambda words: {"choices": [{"message": {"content": words}}]}
+        self.assertEqual(test(200, says("It is red.")), "Working")
+        self.assertEqual(test(200, says("I cannot view pictures.")), "Cannot see images")
+        self.assertEqual(test(400, {"error": {"message": "m is not a multimodal model"}}), "Cannot see images")
+        self.assertEqual(test(200, says("")), "Empty answer")
+        self.assertEqual(test(401, {}), "Key rejected")
+
+
 class ApiKeys(unittest.TestCase):
     """What each vendor answers, turned into a state. A small local server plays the vendor."""
     KEY = "secret-key-1234567890"
