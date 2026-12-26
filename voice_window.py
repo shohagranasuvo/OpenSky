@@ -3,6 +3,7 @@ from pathlib import Path
 from contextlib import suppress
 import json
 import os
+import signal
 import subprocess
 import time
 import re
@@ -84,16 +85,16 @@ def clear_box(box):
 
 
 def glyph(state):
-    """Freefall's 16 px step mark: done, active, waiting, failed."""
-    mark = Gtk.CenterBox(width_request=16, height_request=16, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+    """A step's mark: done, active, waiting, failed."""
+    mark = Gtk.CenterBox(width_request=18, height_request=18, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
     mark.set_css_classes(["glyph", state])
     if state in ("done", "failed"):
         image = Gtk.Image.new_from_icon_name("object-select-symbolic" if state == "done" else "window-close-symbolic")
         image.set_pixel_size(9)
         mark.set_center_widget(image)
     elif state == "active":
-        inner = Gtk.Box(width_request=6, height_request=6, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
-        inner.add_css_class("pulse")
+        inner = Gtk.Box(valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        inner.add_css_class("spinner")
         mark.set_center_widget(inner)
     return mark
 
@@ -162,11 +163,14 @@ class Panel:
         self.current = None
         self.resume_visible = False
         self.closing = False
+        self.quitting = False                 # only Quit ends OpenSky; closing the window hides it
+        self.application = app
         self.window = Gtk.ApplicationWindow(application=app, title="OpenSky")
+        # However the last window goes, Settings left open must not keep OpenSky alive.
+        self.window.connect("destroy", lambda *_: app.quit())
         self.window.set_icon_name("opensky")
-        self.window.set_resizable(False)      # as tall as its content, like a popover
-        self.window.set_decorated(False)
-        self.window.connect("close-request", self.close)
+        self.window.set_default_size(440, 700)
+        self.window.connect("close-request", self.close_window)
         self.window.connect("notify::is-active", self.track_focus)
         self.escape_at = 0
         keys = Gtk.EventControllerKey()
@@ -194,38 +198,50 @@ class Panel:
                          daemon=True).start()
 
     def build(self):
-        """The window follows Freefall's popover (PopoverView.swift), top to bottom: header,
-        ask field, talk hint, hands-free switch, modes with one line of explanation, what is
-        happening now, recent tasks, links. Everything about setup lives in Settings."""
+        """Top to bottom: title bar, the conversation (your request, OpenSky's steps and answer, or
+        recent tasks while idle), and the composer with modes, ask field and hands-free. Everything
+        about setup lives in Settings."""
         vertical = Gtk.Orientation.VERTICAL
-        col = Gtk.Box(orientation=vertical, width_request=360)
+        col = Gtk.Box(orientation=vertical)
         self.window.set_child(col)
 
-        # ---- header
-        header = Gtk.Box(spacing=8, margin_start=14, margin_end=8, margin_top=8, margin_bottom=6)
+        # ---- title bar
+        header = Gtk.Box(spacing=4)
+        header.add_css_class("bar")
         logo = Gtk.Image.new_from_file(str(ROOT / "opensky.svg"))
-        logo.set_pixel_size(18)
+        logo.set_pixel_size(24)
+        logo.set_margin_end(5)
         header.append(logo)
         name = label("OpenSky", "name")
-        name.set_hexpand(True)
         header.append(name)
-        self.status_dot = Gtk.Box(valign=Gtk.Align.CENTER, width_request=6, height_request=6)
+        status = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER, margin_start=8)
+        status.add_css_class("status")
+        self.status_dot = Gtk.Box(valign=Gtk.Align.CENTER, width_request=7, height_request=7)
         self.status_dot.add_css_class("dot")
-        header.append(self.status_dot)
-        self.status_word = label("Ready", "caption")
-        header.append(self.status_word)
+        status.append(self.status_dot)
+        self.status_word = Gtk.Label(label="Ready")
+        status.append(self.status_word)
+        header.append(status)
+        header.append(Gtk.Box(hexpand=True))
         self.access_settings = icon("emblem-system-symbolic", "Settings", self.open_settings)
         header.append(self.access_settings)
         header.append(icon("window-minimize-symbolic", "Minimize", self.window.minimize))
-        header.append(icon("window-close-symbolic", "Close OpenSky", self.window.close))
+        shut = icon("window-close-symbolic", "Close window. OpenSky keeps running", self.window.close)
+        shut.add_css_class("close")
+        header.append(shut)
         handle = Gtk.WindowHandle()
         handle.set_child(header)
-        col.append(handle)
+        self.window.set_titlebar(handle)
 
-        body = Gtk.Box(orientation=vertical, margin_start=14, margin_end=14, margin_bottom=12)
-        col.append(body)
-        self.sharing_row = Gtk.Box(spacing=6, margin_bottom=8, visible=False)
-        self.sharing_row.append(self.dot("canopy"))
+        # ---- the conversation scrolls; the composer below stays put
+        body = Gtk.Box(orientation=vertical, spacing=12, margin_start=16, margin_end=16, margin_top=6, margin_bottom=10)
+        self.page = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.page.set_child(body)
+        self.page.get_child().set_vscroll_policy(Gtk.ScrollablePolicy.NATURAL)
+        col.append(self.page)
+        self.sharing_row = Gtk.Box(spacing=8, visible=False)
+        self.sharing_row.add_css_class("notice")
+        self.sharing_row.append(self.dot("live"))
         self.sharing_text = label("Your screen is shared with OpenSky", "callout")
         self.sharing_text.set_hexpand(True)
         self.sharing_row.append(self.sharing_text)
@@ -233,30 +249,7 @@ class Panel:
         self.sharing_row.append(self.release)
         body.append(self.sharing_row)
 
-        # ---- ask field: microphone, words, send
-        self.ask = Gtk.Box(spacing=6)
-        self.ask.add_css_class("ask")
-        self.mic_button = icon("audio-input-microphone-symbolic", "Talk: click, speak, click again to send",
-                               self.toggle_talk, "talk")
-        self.mic_button.set_valign(Gtk.Align.CENTER)
-        self.ask.append(self.mic_button)
-        self.entry = Gtk.Entry(placeholder_text="Ask OpenSky to do something", hexpand=True)
-        self.entry.connect("activate", lambda *_: self.submit())
-        self.ask.append(self.entry)
-        self.send = icon("go-up-symbolic", "Send", self.submit, "send")
-        self.send.set_valign(Gtk.Align.CENTER)
-        self.entry.connect("changed", lambda *_: self.show_send())
-        self.ask.append(self.send)
-        body.append(self.ask)
-
-        hint = Gtk.Box(spacing=5, margin_top=6)
-        hint.append(label("Hold", "caption"))
-        self.talk_key = label("Super+Alt+Space", "keycap")
-        hint.append(self.talk_key)
-        hint.append(label("to talk from any app", "caption"))
-        body.append(hint)
-
-        self.overlay_notice = Gtk.Box(spacing=6, margin_top=8, visible=False)
+        self.overlay_notice = Gtk.Box(spacing=8, visible=False)
         self.overlay_notice.add_css_class("notice")
         self.overlay_text = label("", "callout")
         self.overlay_text.set_hexpand(True)
@@ -267,93 +260,43 @@ class Panel:
         self.overlay_notice.append(self.overlay_fix)
         body.append(self.overlay_notice)
 
-        self.signin_notice = Gtk.Box(margin_top=8, visible=False)
+        self.signin_notice = Gtk.Box(visible=False)
         self.signin_notice.add_css_class("notice")
         self.signin_notice.append(settings_window.SignInRow())
         body.append(self.signin_notice)
 
-        # ---- hands-free switch (Freefall's Live row) with its microphone
-        live = Gtk.Box(spacing=8, margin_top=12)
-        self.live_dot = self.dot("quiet")
-        live.append(self.live_dot)
-        words = Gtk.Box(orientation=vertical, hexpand=True)
-        words.append(label("Hands-free", "label"))
-        self.live_note = label("Talk while it watches and acts", "caption")
-        words.append(self.live_note)
-        live.append(words)
-        self.live_switch = Gtk.Switch(valign=Gtk.Align.CENTER, tooltip_text="Hands-free (F8)")
-        self.live_switch.connect("notify::active", self.switch_live)
-        live.append(self.live_switch)
-        body.append(live)
-        self.mic_row = Gtk.Box(spacing=4, margin_top=4, margin_start=10)
-        self.mic = ellipsized(Gtk.DropDown(hexpand=True))
-        self.mic.add_css_class("quiet")
-        self.mic.set_tooltip_text("Microphone OpenSky listens with")
-        self.mic.connect("notify::selected", self.choose_mic)
-        self.mic_row.append(self.mic)
-        self.mic_row.append(icon("view-refresh-symbolic", "Look for microphones again", self.refresh))
-        body.append(self.mic_row)
-        self.mic_note = label("", "caption")
-        self.mic_note.set_visible(False)
-        body.append(self.mic_note)
-
-        # ---- modes
-        self.mode = Gtk.DropDown.new_from_strings(["Drive", "Guide", "Dry Run", "Background", "Offline demo"])
-        self.modes = Gtk.Box(homogeneous=True, spacing=2, margin_top=10)
-        self.modes.add_css_class("segments")
-        self.mode_buttons = {}
-        group = None
-        for index, title in ((2, "Dry run"), (3, "Background"), (0, "Drive"), (1, "Guide")):
-            toggle = Gtk.ToggleButton(label=title, tooltip_text=MODE_NOTES[index])
-            if group:
-                toggle.set_group(group)
-            group = group or toggle
-            toggle.connect("toggled", lambda control, n=index: control.get_active()
-                           and self.mode.get_selected() != n and self.pick_mode(n))
-            self.modes.append(toggle)
-            self.mode_buttons[index] = toggle
-        body.append(self.modes)
-        self.mode_note = label("", "callout")
-        self.mode_note.set_margin_top(7)
-        body.append(self.mode_note)
-
-        # What Dry run and Background need (they use a different planner connection).
-        self.options = Gtk.Box(orientation=vertical, spacing=6, margin_top=8)
-        self.target = Gtk.Entry()
-        self.options.append(self.target)
-        row = Gtk.Box(spacing=6)
-        self.vendor = Gtk.DropDown.new_from_strings(["ChatGPT", "OpenAI", "Anthropic", "Gemini",
-                                                    "OpenRouter", "Ollama", "LM Studio", "vLLM",
-                                                    "Compatible API", "DeepSeek"])
-        self.vendor.connect("notify::selected", self.change_provider)
-        row.append(self.vendor)
-        self.provider = Gtk.Entry(placeholder_text="Default model", hexpand=True, width_chars=8)
-        self.provider.set_tooltip_text("Model name only. Never paste an API key here.")
-        row.append(self.provider)
-        self.options.append(row)
-        row = Gtk.Box(spacing=6)
-        self.model_picker = ellipsized(Gtk.DropDown.new_from_strings(["Choose an available model…"]))
-        self.model_picker.set_hexpand(True)
-        self.model_picker.connect("notify::selected", self.select_model)
-        row.append(self.model_picker)
-        self.model_refresh = button("Refresh models", self.refresh_models)
-        row.append(self.model_refresh)
-        self.options.append(row)
-        body.append(self.options)
+        # ---- while idle: a greeting and recent tasks
+        self.home = Gtk.Box(orientation=vertical, spacing=4, margin_top=14)
+        self.home.append(label("What should OpenSky do?", "welcome"))
+        hint = Gtk.Box(spacing=6, margin_top=2)
+        hint.append(label("Type below, or hold", "callout"))
+        self.talk_key = label("Super+Alt+Space", "keycap")
+        self.talk_key.set_wrap(False)
+        hint.append(self.talk_key)
+        hint.append(label("and speak", "callout"))
+        self.home.append(hint)
+        head = Gtk.Box(margin_top=20)
+        title = label("Recent", "label")
+        title.set_hexpand(True)
+        head.append(title)
+        head.append(button("See all", lambda: self.open_settings("history"), "link-button"))
+        self.home.append(head)
+        self.recent_box = Gtk.Box(orientation=vertical)
+        self.home.append(self.recent_box)
+        body.append(self.home)
 
         # ---- what is happening now
-        self.live_area = Gtk.Box(orientation=vertical, spacing=8)
-        self.live_area.add_css_class("area")
-        col.append(self.live_area)
-        self.title = label("", "caption")
+        self.live_area = Gtk.Box(orientation=vertical, spacing=12)
+        body.append(self.live_area)
+        self.title = label("", "label")
         self.live_area.append(self.title)
         self.message = label("", "callout")
         self.message.set_wrap_mode(2)
         self.live_area.append(self.message)
-        self.wave = Gtk.Box(spacing=4, halign=Gtk.Align.CENTER, height_request=30)
+        self.wave = Gtk.Box(spacing=5, halign=Gtk.Align.CENTER, height_request=44)
         self.bars = []
-        for height in (8, 16, 24, 18, 22, 13, 7):
-            bar = Gtk.Box(valign=Gtk.Align.CENTER, width_request=4, height_request=height)
+        for height in (8, 14, 22, 28, 20, 28, 22, 14, 8):
+            bar = Gtk.Box(valign=Gtk.Align.CENTER, width_request=5, height_request=height)
             bar.add_css_class("wave")
             self.bars.append((bar, height))
             self.wave.append(bar)
@@ -364,36 +307,48 @@ class Panel:
         self.heard.set_ellipsize(3)
         self.live_area.append(self.heard)
 
-        self.activity = Gtk.Box(orientation=vertical, spacing=8)
-        self.activity.add_css_class("card")
+        # Your request as a bubble, then OpenSky's steps and answer
+        self.activity = Gtk.Box(orientation=vertical, spacing=14)
+        self.command_label = label("", "bubble")
+        self.command_label.set_halign(Gtk.Align.END)
+        self.command_label.set_max_width_chars(34)
+        self.command_label.set_wrap_mode(2)
+        self.command_label.set_lines(4)
+        self.command_label.set_ellipsize(3)
+        self.activity.append(self.command_label)
+        reply = Gtk.Box(orientation=vertical, spacing=10)
+        reply.add_css_class("card")
         head = Gtk.Box(spacing=8)
-        self.command_label = label("", "headline")
-        self.command_label.set_hexpand(True)
-        one_line(self.command_label)
-        head.append(self.command_label)
+        mark = Gtk.Image.new_from_file(str(ROOT / "opensky.svg"))
+        mark.set_pixel_size(18)
+        head.append(mark)
+        self.speaker = label("OpenSky", "label")
+        self.speaker.set_hexpand(True)
+        head.append(self.speaker)
         self.clock = label("", "mono")
+        self.clock.set_wrap(False)
         head.append(self.clock)
         self.stop_pill = button("Stop", self.stop_job, "stop")
         self.stop_pill.set_tooltip_text("Stop the task (Ctrl+Alt+X)")
         head.append(self.stop_pill)
-        self.activity.append(head)
-        self.steps_box = Gtk.Box(orientation=vertical)
-        self.activity.append(self.steps_box)
+        reply.append(head)
+        self.steps_box = Gtk.Box(orientation=vertical, spacing=2)
+        reply.append(self.steps_box)
         self.log = label("", "body")
         self.log.set_wrap_mode(2)
         self.log.set_selectable(True)
         self.log.set_valign(Gtk.Align.START)
-        self.scroll = Gtk.ScrolledWindow(max_content_height=180, propagate_natural_height=True)
-        self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.scroll.set_child(self.log)
-        self.activity.append(self.scroll)
+        self.scroll = Gtk.Box()               # the page scrolls, not the answer in it
+        self.scroll.append(self.log)
+        reply.append(self.scroll)
         controls = self.controls = Gtk.Box(spacing=8)
         self.pause_button = button("Pause", self.toggle_pause)
         self.stop_button = button("Stop", self.stop_job)
         self.copy_button = button("Copy", lambda: self.window.get_clipboard().set(self.log.get_text()))
         for control_button in (self.pause_button, self.stop_button, self.copy_button):
             controls.append(control_button)
-        self.activity.append(controls)
+        reply.append(controls)
+        self.activity.append(reply)
         self.live_area.append(self.activity)
 
         # ---- one spoken request, its review, and offline voice control
@@ -426,31 +381,104 @@ class Panel:
         self.footer = label("", "caption")
         self.live_area.append(self.footer)
 
-        # ---- recent tasks
-        recent = Gtk.Box(orientation=vertical, spacing=2)
-        recent.add_css_class("area")
-        head = Gtk.Box()
-        title = label("Recent", "caption")
-        title.set_hexpand(True)
-        head.append(title)
-        head.append(button("See all", lambda: self.open_settings("history"), "link-button"))
-        recent.append(head)
-        self.recent_box = Gtk.Box(orientation=vertical)
-        recent.append(self.recent_box)
-        col.append(recent)
+        # ---- the composer
+        dock = Gtk.Box(orientation=vertical, spacing=8)
+        dock.add_css_class("dock")
+        col.append(dock)
 
-        links = Gtk.Box(spacing=12)
-        links.add_css_class("area")
-        links.add_css_class("links")
-        links.append(button("History", lambda: self.open_settings("history"), "link-button"))
-        links.append(button("Settings", self.open_settings, "link-button"))
+        # What Dry run and Background need (they use a different planner connection).
+        self.options = Gtk.Box(orientation=vertical, spacing=8)
+        self.options.add_css_class("card")
+        self.target = Gtk.Entry()
+        self.options.append(self.target)
+        row = Gtk.Box(spacing=8)
+        self.vendor = Gtk.DropDown.new_from_strings(["ChatGPT", "OpenAI", "Anthropic", "Gemini",
+                                                    "OpenRouter", "Ollama", "LM Studio", "vLLM",
+                                                    "Compatible API", "DeepSeek"])
+        self.vendor.connect("notify::selected", self.change_provider)
+        row.append(self.vendor)
+        self.provider = Gtk.Entry(placeholder_text="Default model", hexpand=True, width_chars=8)
+        self.provider.set_tooltip_text("Model name only. Never paste an API key here.")
+        row.append(self.provider)
+        self.options.append(row)
+        row = Gtk.Box(spacing=8)
+        self.model_picker = ellipsized(Gtk.DropDown.new_from_strings(["Choose an available model…"]))
+        self.model_picker.set_hexpand(True)
+        self.model_picker.connect("notify::selected", self.select_model)
+        row.append(self.model_picker)
+        self.model_refresh = button("Refresh models", self.refresh_models)
+        row.append(self.model_refresh)
+        self.options.append(row)
+        dock.append(self.options)
+
+        self.mode_note = label("", "caption")
+        dock.append(self.mode_note)
+        self.mode = Gtk.DropDown.new_from_strings(["Drive", "Guide", "Dry Run", "Background", "Offline demo"])
+        self.modes = Gtk.Box(homogeneous=True, spacing=3)
+        self.modes.add_css_class("segments")
+        self.mode_buttons = {}
+        group = None
+        for index, title in ((0, "Drive"), (1, "Guide"), (2, "Dry run"), (3, "Background")):
+            toggle = Gtk.ToggleButton(label=title, tooltip_text=MODE_NOTES[index])
+            if group:
+                toggle.set_group(group)
+            group = group or toggle
+            toggle.connect("toggled", lambda control, n=index: control.get_active()
+                           and self.mode.get_selected() != n and self.pick_mode(n))
+            self.modes.append(toggle)
+            self.mode_buttons[index] = toggle
+        dock.append(self.modes)
+
+        self.ask = Gtk.Box(spacing=4)
+        self.ask.add_css_class("ask")
+        self.mic_button = icon("audio-input-microphone-symbolic", "Talk: click, speak, click again to send",
+                               self.toggle_talk, "talk")
+        self.mic_button.set_valign(Gtk.Align.CENTER)
+        self.ask.append(self.mic_button)
+        self.entry = Gtk.Entry(placeholder_text="Ask OpenSky to do something", hexpand=True)
+        self.entry.connect("activate", lambda *_: self.submit())
+        self.ask.append(self.entry)
+        self.send = icon("go-up-symbolic", "Send", self.submit, "send")
+        self.send.set_valign(Gtk.Align.CENTER)
+        self.entry.connect("changed", lambda *_: self.show_send())
+        self.ask.append(self.send)
+        dock.append(self.ask)
+
+        # ---- hands-free with its microphone
+        live = Gtk.Box(spacing=10, margin_top=4)
+        self.live_dot = self.dot("quiet")
+        words = Gtk.Box(orientation=vertical, hexpand=True)
+        title = Gtk.Box(spacing=7)
+        title.append(label("Hands-free", "label"))
+        title.append(self.live_dot)
+        words.append(title)
+        self.live_note = label("Talk while it watches and acts", "caption")
+        words.append(self.live_note)
+        live.append(words)
+        self.live_switch = Gtk.Switch(valign=Gtk.Align.CENTER, tooltip_text="Hands-free (F8)")
+        self.live_switch.update_property([Gtk.AccessibleProperty.LABEL], ["Hands-free"])
+        self.live_switch.connect("notify::active", self.switch_live)
+        live.append(self.live_switch)
+        dock.append(live)
+        self.mic_row = Gtk.Box(spacing=4)
+        self.mic = ellipsized(Gtk.DropDown(hexpand=True))
+        self.mic.add_css_class("quiet")
+        self.mic.set_tooltip_text("Microphone OpenSky listens with")
+        self.mic.connect("notify::selected", self.choose_mic)
+        self.mic_row.append(self.mic)
+        self.mic_row.append(icon("view-refresh-symbolic", "Look for microphones again", self.refresh))
+        dock.append(self.mic_row)
+        self.mic_note = label("", "caption")
+        self.mic_note.set_visible(False)
+        dock.append(self.mic_note)
+
+        links = Gtk.Box()
         self.planner_link = button("", lambda: self.open_settings("models"), "link-button")
         self.planner_link.set_tooltip_text("The model that plans tasks. Click to change it.")
-        self.planner_link.set_hexpand(True)
-        self.planner_link.set_halign(Gtk.Align.CENTER)
         links.append(self.planner_link)
-        links.append(button("Quit", self.quit_all, "link-button"))
-        col.append(links)
+        links.append(Gtk.Box(hexpand=True))
+        links.append(button("Quit OpenSky", self.quit_all, "link-button"))
+        dock.append(links)
 
         # ---- controls that live in Settings, and state other code reads. `text_panel` is
         # visible exactly while OpenSky is idle and `inputs` while the microphone may be
@@ -491,7 +519,9 @@ class Panel:
         idle = self.text_panel.get_visible()
         card, tray = self.activity.get_visible(), self.tray.get_visible()
         fast = isinstance(worker_of(self.job), FastJob)
-        self.title.set_visible(not idle)
+        self.title.set_visible(not idle and not card)
+        heading = self.title.get_text()       # the card carries it: "Finished", "Paused", …
+        self.speaker.set_text(heading if heading and heading != "Now" else "OpenSky")
         self.message.set_visible(bool(self.message.get_text()) and not (self.job and fast))
         self.wave.set_visible(self.meter.get_visible())
         self.footer.set_visible(tray and bool(self.footer.get_text()))
@@ -502,6 +532,7 @@ class Panel:
         self.clock.set_visible(bool(self.job))
         self.copy_button.set_visible(card and not self.job)
         self.live_area.set_visible(not idle or card or tray or self.message.get_visible())
+        self.home.set_visible(idle and not card and not tray)
         self.entry.set_placeholder_text("Tell it something else" if self.job else
                                         "“Continue”, or ask for something else" if self.paused_job else
                                         "Ask OpenSky to do something")
@@ -527,26 +558,26 @@ class Panel:
         pending = self.overlay.pending()
         mic = self.mic_mode()
         if pending:
-            word, style = "Waiting for you", "hold"
+            word, style = "Waiting for you", "wait"
         elif self.job:
-            word, style = ("Pausing", "hold") if self.job.pause.is_set() else ("Working", "canopy")
+            word, style = ("Pausing", "wait") if self.job.pause.is_set() else ("Working", "live")
         elif self.requesting:
-            word, style = "Connecting", "hold"
+            word, style = "Connecting", "wait"
         elif mic == "listening":
-            word, style = ("Hearing you" if status == "Hearing you" else "Listening"), "canopy"
+            word, style = ("Hearing you" if status == "Hearing you" else "Listening"), "live"
         elif self.online_request is not None:
-            word, style = "Thinking", "canopy"
+            word, style = "Thinking", "live"
         elif status in ("Voice error", "Check OpenSky"):
-            word, style = "Check below", "cutaway"
+            word, style = "Check below", "bad"
         elif self.paused_job:
-            word, style = "Paused", "hold"
+            word, style = "Paused", "wait"
         else:
-            word, style = "Ready", "landed"
+            word, style = "Ready", "ready"
         self.unlock_modes()
         self.status_word.set_text(word)
         self.status_dot.set_css_classes(["dot", style])
         live = isinstance(self.online_request, ContinuousVoice) and not self.online_request.stop.is_set()
-        self.live_dot.set_css_classes(["dot", "canopy" if live else "quiet"])
+        self.live_dot.set_css_classes(["dot", "live" if live else "quiet"])
         self.syncing_live = True
         self.live_switch.set_active(live)
         self.syncing_live = False
@@ -580,22 +611,24 @@ class Panel:
             rows.append(("active", (job.steps[-1] if job.steps else "Starting")[:80], ""))
         clear_box(self.steps_box)
         for state, words, seconds in rows:
-            row = Gtk.Box(spacing=8, height_request=24)
+            row = Gtk.Box(spacing=10, height_request=28)
             row.append(glyph(state))
             text = label(words, "headline" if state in ("active", "waiting") else "body")
             one_line(text)
             text.set_hexpand(True)
             row.append(text)
-            row.append(label(seconds, "mono"))
+            took = label(seconds, "mono")
+            took.set_wrap(False)
+            row.append(took)
             self.steps_box.append(row)
 
     def show_recent(self):
         clear_box(self.recent_box)
         tasks = fastdrive.history()["tasks"][:4]
         if not tasks:
-            self.recent_box.append(label("Nothing yet. Ask for something above.", "callout"))
+            self.recent_box.append(label("Nothing yet. Try “scroll down” or “open Files”.", "callout"))
         for task in tasks:
-            row = Gtk.Box(spacing=8)
+            row = Gtk.Box(spacing=10)
             row.append(glyph("done" if task.get("outcome") == "finished" else
                              "waiting" if task.get("outcome") == "paused" else "failed"))
             text = label(task["task"], "body")
@@ -683,8 +716,8 @@ class Panel:
         """Old shell extension with a new OpenSky: hold-to-talk and Private mode silently fail."""
         self.overlay_notice.set_visible(state in ("old", "missing"))
         self.overlay_text.set_text(
-            "The desktop overlay is out of date, so hold-to-talk may not work." if state == "old" else
-            "Install the desktop overlay for hold-to-talk and live steps on screen.")
+            "The floating assistant is out of date, so hold-to-talk may not work." if state == "old" else
+            "Install the floating assistant for hold-to-talk and live steps on screen.")
         settings = settings_window.overlay_settings()
         if settings:
             self.talk_key.set_text(settings_window.shortcut_label((settings.get_strv("hold-to-talk") or [""])[0]))
@@ -792,7 +825,7 @@ class Panel:
     def surface(self):
         """Approval prompts appear in the overlay when one is connected; else in this window."""
         if not self.overlay.subscribers:
-            self.window.present()
+            self.show_window()
 
     def indicate(self, status=""):
         self.overlay.microphone(self.mic_mode())
@@ -847,8 +880,46 @@ class Panel:
         self.indicate(status)
         GLib.timeout_add(1500, self.live_status, run, status)
 
+    def show_window(self):
+        """Bring the window back from the tray, the desktop icon or a second launch."""
+        if self.quitting:
+            return False
+        if self.window.is_suspended() and not self.window.is_active():
+            self.window.set_visible(False)    # Wayland cannot unminimize; showing it again does
+        self.window.unminimize()
+        self.window.present()
+        # GNOME only lets a click inside an app raise its window. The tray and the desktop icon
+        # are outside it, so ask the shell extension to bring this process's window forward.
+        self.overlay.publish("window.raise", timeline=False, pid=os.getpid())
+        self.overlay.last_key = None
+        return False
+
+    def reachable(self):
+        """Whether something on screen can bring a hidden window back."""
+        return bool(self.overlay.subscribers or (self.bar and self.bar.ready))
+
+    def close_window(self, *_):
+        """The window's close button. OpenSky keeps running, with its task and hands-free voice:
+        the desktop icon and the tray icon stay and bring the window back. Only Quit ends it."""
+        if self.quitting:
+            return self.close()
+        if self.reachable():
+            self.window.set_visible(False)
+            return True
+        self.quit_all()  # no tray and no desktop icon: a hidden window would be lost
+        return True
+
     def quit_all(self):
-        """Top bar Quit: stop listening, the task, dictation and screen sharing, then exit."""
+        """Quit: stop listening, the task, dictation and screen sharing, then exit."""
+        if self.quitting:
+            return False
+        self.quitting = True
+        # The icon and the window leave at once. Workers may need a moment to end.
+        self.window.set_visible(False)
+        self.overlay.closing()
+        if self.bar:
+            self.bar.close()
+        speech_out.stop()
         if isinstance(self.online_request, ContinuousVoice):
             self.online_request.stop.set()
         if self.current is not None:
@@ -856,11 +927,10 @@ class Panel:
             self.current.confirmed_task = ""
         self.overlay.idle()
         if not self.close():  # close() stops each activity and finishes closing when it ends
-            self.window.close()
-            self.window.get_application().quit()
+            self.application.quit()
         else:
             # Never hang on a stuck worker: leave after a few seconds regardless.
-            GLib.timeout_add_seconds(6, lambda: self.window.get_application().quit() or False)
+            GLib.timeout_add_seconds(6, lambda: self.application.quit() or False)
         return False
 
     def bar_stop(self):
@@ -1284,7 +1354,7 @@ class Panel:
             self.agent.refused(error)
         if self.closing:
             session.close()
-            self.window.close()
+            self.application.quit()
         elif isinstance(self.online_request, ContinuousVoice) and self.online_request.replacing_access is session:
             session.close()
             run = self.online_request
@@ -1435,7 +1505,7 @@ class Panel:
                 self.title.set_text("Allow sharing?")
                 self.message.set_text("Allow this recipient for future tasks, or stop to decline.")
                 self.log.set_text(value)
-                self.scroll.get_vadjustment().set_value(0)
+                self.page.get_vadjustment().set_value(0)
                 self.pause_button.set_visible(True)
                 self.pause_button.set_label("Allow & remember")
                 self.surface()
@@ -1457,7 +1527,7 @@ class Panel:
                 self.title.set_text("Switching…")
                 self.message.set_text("Waiting for the current task to stop.")
                 self.log.set_text(value)
-                self.scroll.get_vadjustment().set_value(0)
+                self.page.get_vadjustment().set_value(0)
                 self.stop_button.set_visible(True)
                 self.footer.set_text("")
                 self.pause_button.set_label("Cancel switch")
@@ -1490,7 +1560,7 @@ class Panel:
             else:
                 self.hold_access(session)
         if self.closing:
-            self.window.close()
+            self.application.quit()
             return False
         if job.cancel.is_set():
             kind, value = "stopped", "Task stopped. Completed actions were not undone."
@@ -1560,13 +1630,13 @@ class Panel:
         self.indicate({"finished": "Task ended", "stopped": "Stopped", "paused": "Paused",
                        "failed": "Check OpenSky"}[kind])
         if kind == "finished" and value and fastdrive.settings()["speak"]:
-            speech_out.say(value)
+            speech_out.say(value, on_level=lambda level: GLib.idle_add(self.overlay.speech, level) and None)
         self.title.set_text(title)
         self.message.set_text("")
         self.state.set_text("Sharing · Mic off" if self.grant else "Mic off")
         self.footer.set_text("Sharing stays connected for your next task" if self.grant else "OpenSky")
         self.log.set_text(value)
-        self.scroll.get_vadjustment().set_value(0)
+        self.page.get_vadjustment().set_value(0)
         self.pause_button.set_sensitive(True)
         self.stop_button.set_sensitive(True)
         self.can_follow = (kind == "finished" and not isinstance(job, ShortcutJob)
@@ -1612,7 +1682,7 @@ class Panel:
 
     def scroll_end(self, job):
         if self.job is job:
-            adj = self.scroll.get_vadjustment()
+            adj = self.page.get_vadjustment()
             adj.set_value(adj.get_upper())
         return False
 
@@ -1925,14 +1995,14 @@ class Panel:
             self.overlay.microphone("off")
             self.memory.continuous = False
             if self.closing:
-                self.window.close()
+                self.application.quit()
             elif self.paused_job:
                 self.indicate("Paused")
             elif not self.job and not self.requesting:
                 self.idle(value)
                 if value != "Voice control stopped. Microphone off.":
                     self.indicate("Voice error")
-                    self.window.present()
+                    self.show_window()
             return False
         if run.stop.is_set() or self.closing:
             return False
@@ -2179,7 +2249,7 @@ class Panel:
             bus.signal_unsubscribe(subscription)
             self.online_request = self.dictation = None
             if self.closing:
-                self.window.close()
+                self.application.quit()
                 return False
             visible = self.task.get_visible()
             text = self.task.get_text().strip() if visible else run.text
@@ -2276,7 +2346,7 @@ class Panel:
             bus.signal_unsubscribe(sub)
             self.dictation = None
             if self.closing:
-                self.window.close()
+                self.application.quit()
                 return False
             self.idle("Cancelled." if stop.is_set() else message)
             if text and not stop.is_set():
@@ -2420,7 +2490,7 @@ class Panel:
             if self.closing:
                 run.session.close()
                 self.current = None
-                self.window.close()
+                self.application.quit()
                 return False
             if event == "confirmed":
                 if not run.confirmed_task or run.session.closed.is_set():
@@ -2493,7 +2563,7 @@ class Panel:
             if event in ("preview", "task_preview"):
                 self.surface()
             elif event in ("dictate", "show"):
-                self.window.present()
+                self.show_window()
             if event == "task_preview":
                 value = f"Send to Codex? “{value}”  Say “confirm” or “cancel” within 20 seconds."
             elif event == "preview":
@@ -2519,7 +2589,10 @@ class Panel:
         if self.closing:
             return False, "OpenSky is closing."
         if action == "show":
-            self.window.present()
+            self.show_window()
+            return True, ""
+        if action == "quit":
+            GLib.idle_add(self.quit_all)  # after this call has been answered
             return True, ""
         if action in ("approve", "reject", "cancel"):
             request = self.overlay.pending(argument)
@@ -2731,7 +2804,8 @@ def main():
         if not application.get_windows():
             application.panel = Panel(application)
             panel = application.panel
-            panel.bar = topbar.TopBar(panel.window.present, panel.bar_stop, panel.bar_cancel, panel.quit_all)
+            panel.bar = topbar.TopBar(panel.show_window, panel.bar_stop, panel.bar_cancel, panel.quit_all,
+                                      lambda: panel.show_window() or panel.open_settings() or False)
             panel.overlay_window = start_overlay_window(panel.overlay)
             panel.indicate()
             GLib.idle_add(panel.listen_on_open)
@@ -2745,19 +2819,38 @@ def main():
                 panel.bar.close()
                 panel.overlay.close()
                 panel.agent.close()
+                if panel.overlay_window and panel.overlay_window.poll() is None:
+                    panel.overlay_window.terminate()
                 with suppress(Exception):
                     # Give the name up now, so the capsule sees OpenSky gone before anything slower.
                     application.get_dbus_connection().call_sync(
                         "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReleaseName",
                         GLib.Variant("(s)", ("org.opensky.Voice",)), None, Gio.DBusCallFlags.NONE, 500, None)
                     settings_window.dismiss_overlay()
-                fastdrive.BRAIN.close()
-                if panel.overlay_window and panel.overlay_window.poll() is None:
-                    panel.overlay_window.terminate()
+                fastdrive.BRAIN.close(final=True)
             application.connect("shutdown", shutdown)
-        application.panel.window.present()
+        if application.panel.quitting:
+            application.relaunch = True  # opened again while the last run still winds down
+        application.panel.show_window()
     app.connect("activate", show)
-    return app.run(None)
+
+    def ended(*_):
+        # Logging out, "kill" or Ctrl+C: the same clean exit as Quit, so no planner stays behind.
+        panel = getattr(app, "panel", None)
+        panel.quit_all() if panel else app.quit()
+        return GLib.SOURCE_REMOVE
+    try:
+        from gi.repository import GLibUnix
+        watch = GLibUnix.signal_add
+    except (ImportError, AttributeError):     # GLib before 2.80
+        watch = GLib.unix_signal_add
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        watch(GLib.PRIORITY_HIGH, number, ended)
+    app.relaunch = False
+    status = app.run(None)
+    if app.relaunch:
+        os.execv(sys.executable, [sys.executable, "-I", str(Path(__file__).resolve())])
+    return status
 
 
 if __name__ == "__main__":

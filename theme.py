@@ -1,20 +1,23 @@
-"""Freefall's design tokens (Theme.swift, MIT) for GTK, in light and dark, following the desktop."""
+"""OpenSky's design tokens for GTK, in light and dark, following the desktop. sky.css uses them;
+the floating assistant (overlay/gnome) and its fallback window use the same colours."""
 from pathlib import Path
 
 from gi.repository import Gio, Gtk
 
-LIGHT = {"canopy": "#FF6233", "canopy_hi": "#FF8F61", "canopy_deep": "#E34A1C", "canopy_soft": "rgba(255,98,51,0.12)",
-         "hold": "#D48A00", "cutaway": "#E3365A", "cutaway_soft": "rgba(227,54,90,0.14)", "landed": "#1FA971",
-         "ink": "#15171C", "ink2": "#5A606C", "ink3": "#737985", "hairline": "rgba(21,23,28,0.10)",
-         "hairline_strong": "rgba(21,23,28,0.16)", "surface": "#FFFFFF", "sunken": "#F2F3F5"}
-DARK = {"canopy": "#FF7246", "canopy_hi": "#FF9C73", "canopy_deep": "#F0582B", "canopy_soft": "rgba(255,114,70,0.16)",
-        "hold": "#FFBB2E", "cutaway": "#FF5577", "cutaway_soft": "rgba(255,85,119,0.16)", "landed": "#38C98B",
-        "ink": "#F3F4F7", "ink2": "#A4A9B5", "ink3": "#858B98", "hairline": "rgba(255,255,255,0.09)",
-        "hairline_strong": "rgba(255,255,255,0.16)", "surface": "#1D1F26", "sunken": "#15171C"}
+DARK = {"accent": "#818CF8", "accent_hi": "#A5B4FC", "accent_text": "#A5B4FC", "accent_soft": "rgba(129,140,248,0.18)",
+        "sky": "#38BDF8", "on_accent": "#101218",
+        "ready": "#34D399", "ready_soft": "rgba(52,211,153,0.16)", "bad": "#F87171", "bad_soft": "rgba(248,113,113,0.16)",
+        "ink": "#F8FAFC", "ink2": "#94A3B8", "line": "rgba(148,163,184,0.14)", "line_strong": "rgba(148,163,184,0.26)",
+        "base": "#101218", "card": "#1C202A", "raised": "#262B38", "hover": "rgba(148,163,184,0.12)"}
+LIGHT = {"accent": "#818CF8", "accent_hi": "#A5B4FC", "accent_text": "#4F46E5", "accent_soft": "rgba(99,102,241,0.12)",
+         "sky": "#0EA5E9", "on_accent": "#101218",
+         "ready": "#059669", "ready_soft": "rgba(5,150,105,0.12)", "bad": "#DC2626", "bad_soft": "rgba(220,38,38,0.10)",
+         "ink": "#101218", "ink2": "#54617A", "line": "rgba(51,65,95,0.12)", "line_strong": "rgba(51,65,95,0.22)",
+         "base": "#F5F6FB", "card": "#FFFFFF", "raised": "#FFFFFF", "hover": "rgba(51,65,95,0.07)"}
 
 
 def colors(dark):
-    return "".join(f"@define-color ff_{name} {value};\n" for name, value in (DARK if dark else LIGHT).items())
+    return "".join(f"@define-color os_{name} {value};\n" for name, value in (DARK if dark else LIGHT).items())
 
 
 def apply(display):

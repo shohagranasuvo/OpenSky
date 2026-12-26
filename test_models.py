@@ -38,10 +38,11 @@ class Catalog(unittest.TestCase):
 
     def test_effective_choice(self):
         self.assertEqual(speech_models.effective("local-whisper-small"), "local-whisper-small")
-        with patch("model_info.AUDIO_MODEL", "voice-online"):
-            self.assertEqual(speech_models.effective(""), "")
-        with patch("model_info.AUDIO_MODEL", ""), patch.object(speech_models, "best_installed", return_value="x"):
-            self.assertEqual(speech_models.effective(""), "x")
+        with patch("model_info.selected_model", return_value=""):  # not this user's own choices
+            with patch("model_info.AUDIO_MODEL", "voice-online"):
+                self.assertEqual(speech_models.effective(""), "")
+            with patch("model_info.AUDIO_MODEL", ""), patch.object(speech_models, "best_installed", return_value="x"):
+                self.assertEqual(speech_models.effective(""), "x")
 
     def test_failed_hash_installs_nothing(self):
         model = speech_models.LocalModel("local-test", "Test", "test.bin", "0" * 64, 4, True, "")
@@ -475,7 +476,7 @@ class QuitAll(unittest.TestCase):
         from voice_window import Panel
         run = Mock(spec=ContinuousVoice)
         run.stop = threading.Event()
-        panel = Mock(online_request=run, current=None)
+        panel = Mock(online_request=run, current=None, quitting=False)
         panel.close.return_value = busy
         return panel, run, Panel
 
@@ -484,7 +485,7 @@ class QuitAll(unittest.TestCase):
         Panel.quit_all(panel)
         self.assertTrue(run.stop.is_set())
         panel.close.assert_called_once()
-        panel.window.get_application.return_value.quit.assert_called_once()
+        panel.application.quit.assert_called_once()
 
     def test_busy_quit_waits_for_cleanup_but_never_hangs(self):
         from unittest.mock import patch
@@ -492,15 +493,57 @@ class QuitAll(unittest.TestCase):
         with patch("voice_window.GLib.timeout_add_seconds") as later:
             Panel.quit_all(panel)
         self.assertTrue(run.stop.is_set())
-        panel.window.get_application.return_value.quit.assert_not_called()
+        panel.application.quit.assert_not_called()
         seconds, callback = later.call_args[0]
         self.assertLessEqual(seconds, 10)
         callback()
-        panel.window.get_application.return_value.quit.assert_called_once()
+        panel.application.quit.assert_called_once()
+
+    def test_quit_takes_the_icons_away_before_the_workers_end(self):
+        panel, _run, Panel = self.panel(busy=True)
+        from unittest.mock import patch
+        with patch("voice_window.GLib.timeout_add_seconds"):
+            Panel.quit_all(panel)
+            Panel.quit_all(panel)             # a second click changes nothing
+        panel.overlay.closing.assert_called_once()
+        panel.bar.close.assert_called_once()
+        panel.window.set_visible.assert_called_once_with(False)
+
+    def test_closing_the_window_keeps_opensky_running(self):
+        panel, run, Panel = self.panel(busy=False)
+        panel.reachable.return_value = True
+        self.assertTrue(Panel.close_window(panel))
+        panel.window.set_visible.assert_called_once_with(False)
+        panel.quit_all.assert_not_called()
+        self.assertFalse(run.stop.is_set())   # hands-free goes on
+
+    def test_closing_quits_when_nothing_could_bring_the_window_back(self):
+        panel, _run, Panel = self.panel(busy=False)
+        panel.reachable.return_value = False
+        self.assertTrue(Panel.close_window(panel))
+        panel.quit_all.assert_called_once()
+
+    def test_a_late_worker_cannot_bring_the_icon_back(self):
+        import activity
+        hub = activity.Hub(None, lambda *_: (True, ""))
+        hub.closing()
+        self.assertIsNone(hub.publish("task.progress", "Working…", state="EXECUTING"))
+        self.assertIsNone(hub.speech(.5))
+        self.assertEqual(hub.state["state"], "DISCONNECTED")
+
+    def test_a_quitting_planner_never_starts_again(self):
+        import fastdrive
+        from unittest.mock import patch
+        brain = fastdrive.Brain()
+        brain.close(final=True)
+        with patch("fastdrive.saved_keys", return_value={}), patch("fastdrive.subprocess.Popen") as popen:
+            with self.assertRaises(InterruptedError):
+                brain.ensure("chatgpt:any")
+        popen.assert_not_called()
 
     def test_menu_quit_reaches_opensky(self):
         source = Path(__file__).with_name("topbar.py").read_text()
-        self.assertIn('send("quit")', source)
+        self.assertIn('("Quit OpenSky", "quit")', source)
         self.assertIn('event.strip() == "quit"', source)
 
 

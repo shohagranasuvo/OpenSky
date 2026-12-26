@@ -4,9 +4,9 @@ Type or speak a task in a native GTK 4 window on Ubuntu. Use **Drive** for direc
 
 **[Install OpenSky](SETUP.md) · [Set up extra modes](SETUP.md#extra-modes) · [Troubleshooting](SETUP.md#troubleshooting) · [MCP integration](docs/mcp.md)**
 
-![OpenSky demo: a spoken request opens Brave, creates kitten images in Canva, then opens GitHub, while the live activity capsule at the top shows each step](docs/images/opensky-demo.gif)
+![OpenSky demo: a spoken request opens Brave, creates kitten images in Canva, then opens GitHub, while the assistant shows each step](docs/images/opensky-demo.gif)
 
-*Real run, shortened: waiting time is sped up (the badge shows the speed) and the GitHub page is blurred for privacy. The capsule at the top shows what OpenSky is doing: listening, thinking, opening the browser, typing the prompt and checking the result.*
+*Real run, shortened: waiting time is sped up (the badge shows the speed) and the GitHub page is blurred for privacy. Recorded before the redesign: the bar at the top is now the [floating assistant](#floating-assistant) below.*
 
 | Type immediately | Choose a private app |
 | --- | --- |
@@ -22,18 +22,18 @@ With an on-device model, recognized commands such as “open calculator”, “s
 
 ## Fast Drive (Freefall brain)
 
-Drive now runs on the [Freefall](https://github.com/walidboulanouar/freefall) brain by default: OpenSky starts one private planner on your computer, streams changed frames from the screen you shared, and runs its steps through the same Ubuntu input permission. On OpenSky's nested-desktop benchmark it finished the same 7 tasks in 77.7 s instead of 131.5 s. Before a sensitive step (sending, deleting, a password) it stops and asks in the overlay; it never approves by itself.
+Drive now runs on the [Freefall](https://github.com/walidboulanouar/freefall) brain by default: OpenSky starts one private planner on your computer, streams changed frames from the screen you shared, and runs its steps through the same Ubuntu input permission. On OpenSky's nested-desktop benchmark it finished the same 7 tasks in 77.7 s instead of 131.5 s. Your request is the permission: it does not stop to ask before a step.
 
 Change it under **Drive engine** (Fast or Classic). **API keys…** sets the planner: leave it empty to use your ChatGPT plan through Codex, or enter `vendor:model` and paste a key for Anthropic, OpenAI, Gemini, OpenRouter or DeepSeek. Keys stay in your login keyring. A Claude Pro plan is not an API key. The full roadmap is in [PLAN.md](PLAN.md).
 
-On the Fast engine the overlay follows Freefall's design:
+On the Fast engine:
 
-- An orange pointer flies to where the next click or keystroke lands, then fades.
+- A blue-violet pointer flies to where the next click or keystroke lands, then fades.
 - **Guide** draws on top of your screen instead of acting: boxes, arrows, numbered steps, a pointer with a label and an answer card. It never clicks or types. The drawings fade after a few seconds and never take a click.
 - Hold **Super+Alt+Space** in any app, speak, and let go to send.
-- Click the capsule for the panel: an ask field, a **Drive / Guide** switch, the current task and recent steps.
+- Click the floating circle for the panel: an ask field, a **Drive / Guide** switch, the current task and recent steps.
 
-The first time OpenSky opens after this update, a short setup asks which planner to use, explains screen sharing, tests the microphone and starts the planner once. **Settings…** (next to Drive engine) holds Models, Voice (spoken replies, off by default and made on this computer), Shortcuts, App notes, History, Privacy and Planner status with a restart button.
+The first time OpenSky opens after this update, a short setup asks which planner to use, explains screen sharing, tests the microphone and starts the planner once. The gear in the window's title bar opens the settings, which hold Models, Voice (spoken replies, off by default and made on this computer), Shortcuts, App notes, History, Privacy and Planner status with a restart button.
 
 - **Private mode** (Settings > Privacy) keeps OpenSky to the app in front when a task starts. Everything else on screen, including windows on top of it, is blacked out before a frame leaves your computer. Clicks and keys stay in that app.
 - **App notes** are short instructions for one app, such as "write in British English". They are used only while that app is in front.
@@ -79,8 +79,6 @@ On scaled GNOME displays OpenSky combines absolute positioning with relative mot
 
 With the OpenSky home window focused in Drive, press **F8** and then **Enter**. You can also choose **Hands-free → Start hands-free**. Check your microphone before starting. English translation is selected by default for Bengali and other languages. Choose **Speech to text** to keep the original language.
 
-![Online voice setup with a microphone selector, One request and Start hands-free](docs/images/online.png)
-
 Wait for **Listening…** once. Speak in short phrases with a brief pause between commands. Try “Open YouTube in Brave”, “Scroll down”, then “Open Facebook”. OpenSky keeps the selected browser in context. It listens during transcription and while a task runs. Commands execute in order without a separate **confirm**. Ubuntu may ask for desktop access. Stay on the intended page for scrolling.
 
 - Say **cancel** to interrupt the current task and clear waiting commands. Say **actually, open calculator** to replace a task.
@@ -93,7 +91,9 @@ Choose **One request** for a single task. Spoken confirmation and subsequent voi
 
 ## Follow the blue icon
 
-On Ubuntu GNOME, look for the blue OpenSky icon on the right of the top bar. It shows short updates like **Listening…**, **Checking screen**, **Typing** and **Paused**. When a spoken Drive task starts, OpenSky minimizes if the indicator is connected. Click the icon and choose **Show OpenSky** for details or **Stop task, mic and sharing** to end access. The panel never displays dictated text or screen contents.
+On Ubuntu GNOME, look for the blue OpenSky icon on the right of the top bar. It is there while OpenSky runs, also with the window closed. During a task it shows short updates like **Listening…**, **Checking screen**, **Typing** and **Paused**. When a spoken Drive task starts, OpenSky minimizes if the icon is connected. Its menu has **Open OpenSky**, **Settings**, **Cancel current voice task**, **Stop task, mic and sharing** and **Quit OpenSky**. It never displays dictated text or screen contents.
+
+Closing the window keeps OpenSky running. **Quit OpenSky** (in the window, this menu or the floating assistant's panel) ends everything: both icons, the microphone, screen sharing and the planner.
 
 ![Voice and screen input, local decisions, Codex planning, safety checks, and desktop control](docs/images/drive.svg)
 
@@ -113,15 +113,11 @@ Your request is the permission. Drive never stops to ask for approval, **includi
 
 The last four modes use the optional [Freefall Linux release v0.3.1](https://github.com/walidboulanouar/freefall/releases/tag/v0.3.1). OpenSky launches a new local planner for each task. Select ChatGPT to use your signed-in Codex CLI or choose another provider and enter its model name. Never enter credentials in the model field.
 
-| Voice setup | Offline preview |
+| A running task | Settings |
 | --- | --- |
-| ![Voice setup with microphone and language choice](docs/images/access.png) | ![Offline demo result with planned steps](docs/images/demo.png) |
+| ![A running task with timed steps and a Stop button](docs/images/running.png) | ![Voice settings with the speech model, language and spoken replies](docs/images/access.png) |
 
-| Watch progress | Take over |
-| --- | --- |
-| ![A running task with timed steps and a Stop button](docs/images/running.png) | ![A paused task with a Continue button](docs/images/paused.png) |
-
-These screenshots use example tasks and simulated screen access. They show the interface, not a completed Chess.com match.
+These screenshots use example tasks.
 
 ## Follow up or start fresh
 
@@ -131,37 +127,43 @@ Context is on by default for this window. During hands-free use, OpenSky can inc
 
 Open the history icon and turn off **Use recent context for follow-ups** to discard context for this window. **Clear recent tasks** also removes the visible list. Closing the app clears both. This does not erase anything already sent to a provider.
 
-## Live activity overlay
+## Floating assistant
 
-| Ready, above any window | Next to the OpenSky window |
-| --- | --- |
-| ![Live activity capsule at the top center showing Ready for your next instruction](docs/images/overlay-capsule.png) | ![Capsule above the desktop while the OpenSky window shows voice and planner models](docs/images/overlay-with-app.png) |
+![The floating glass circle listening, with your words in a small capsule](docs/images/overlay-capsule.png)
 
-A small capsule at the top center of the screen shows what OpenSky is doing, even while its window is minimized. It stays on top, never takes focus, and follows the monitor with your pointer (configurable). Its color shows the state: gray ready, cyan listening, purple thinking, blue working, amber approval needed, orange paused, green done, red problem.
+A 56-pixel glass circle stays on screen while OpenSky runs, also when its window is minimized or closed. Drag it anywhere: it remembers the place. It never takes the keyboard, and clicks beside it reach the app below. **Quit OpenSky** removes it at once.
 
-- **While you speak**, it shows a waveform from your real microphone level and, with push-to-talk English commands, your words as they are recognized.
-- **While a task runs**, it shows the current step, such as **Pressing “Save”…** or **Reading the current screen…**. Typed text, passwords, tokens and long numbers are never shown.
+| The circle shows | Meaning |
+|---|---|
+| OpenSky's mark | Ready |
+| Bars around it | Listening. They follow your real microphone level |
+| A turning gradient ring | Thinking |
+| A ring that fills | Working |
+| A pulsing orb | Reading an answer aloud. It follows the voice |
+| Green check, for a moment | Done |
+| Red exclamation mark | A problem |
+| Gray microphone | Muted |
+
+- It opens into a small capsule while you speak, at the start of a task and for the answer, then closes by itself. Point at it to see the current step. Typed text, passwords, tokens and long numbers are never shown.
+- **Click it** for the panel: a field for a new instruction (it replaces the running task), microphone, Drive or Guide, the task and its latest step, the answer, pause, resume, stop, **Open OpenSky** and **Quit OpenSky**.
 - OpenSky does not ask before a step. The panel asks only about things outside a task, such as who may receive your screen in Guide, Dry Run and Background.
-- **Click the capsule** to open the panel: task, latest step, recent activity, the reply, a field for a new instruction (it replaces the running task), and mic, pause, resume, **Stop now** and collapse buttons. Results stay for a few seconds, then it returns to **Ready** unless you opened the panel yourself.
+- It follows the desktop's light or dark style and its **Reduce animation** setting.
+
+![The panel next to the circle during a task](docs/images/overlay-with-app.png)
 
 | Shortcut | Action |
 |---|---|
-| Super+Alt+O | Show or hide the overlay |
+| Super+Alt+O | Show or hide the circle |
 | Super+Alt+V | Start voice input |
 | Super+Alt+M | Turn the microphone on or off |
 | Super+Alt+E | Open or close the panel |
 | Super+Alt+X | Stop the running task (Ctrl+Alt+X still works) |
 
-On Ubuntu and other GNOME desktops the overlay is a GNOME Shell extension. `install.sh` installs and enables it. On Wayland, log out and back in once. To change a shortcut or the monitor (`primary`, `pointer` or `focused`):
+On Ubuntu and other GNOME desktops the assistant is a GNOME Shell extension, which is what allows real blur behind the glass. `install.sh` installs and enables it. On Wayland, log out and back in once after installing or updating it. Change its shortcuts in **Settings > Shortcuts**.
 
-```bash
-gsettings --schemadir ~/.local/share/gnome-shell/extensions/opensky-activity@opensky.local/schemas \
-  set org.gnome.shell.extensions.opensky-activity monitor 'pointer'
-```
+On other desktops OpenSky opens the same circle as a window, with tinted glass instead of blur. It needs one more package, see [SETUP.md](SETUP.md#1-install-the-system-packages). On X11 desktops such as XFCE it is an always-on-top window. On KDE Plasma, Hyprland, Sway and other wlroots desktops it is a layer-shell surface (this one is untested on a real desktop). Other Wayland desktops place it themselves. These desktops do not let apps register global shortcuts, so add them in your desktop's keyboard settings with the command `~/.local/share/OpenSky/overlay_window.py` followed by `stop`, `voice`, `mic`, `panel`, `show` or `hide`. Shortcuts cannot approve anything. Ctrl+Alt+X keeps working everywhere it was set up.
 
-On KDE Plasma, Hyprland, Sway and other wlroots desktops, OpenSky opens a layer-shell overlay instead. On X11 desktops such as XFCE it opens an always-on-top window. Other Wayland desktops get a small normal window placed by the compositor. These desktops do not let apps register global shortcuts, so add them in your desktop's keyboard settings with the command `~/.local/share/OpenSky/overlay_window.py` followed by `stop`, `voice`, `mic`, `panel`, `show` or `hide`. Shortcuts cannot approve anything. Ctrl+Alt+X keeps working everywhere it was set up.
-
-Set `OPENSKY_OVERLAY=off` to turn the overlay off, or `OPENSKY_OVERLAY=window` to use the window instead of the extension. To remove the extension, run `overlay/install-extension.sh remove`.
+Set `OPENSKY_OVERLAY=off` to turn the assistant off, or `OPENSKY_OVERLAY=window` to use the window instead of the extension. To remove the extension, run `overlay/install-extension.sh remove`.
 
 ## Pause, stop or change your mind
 

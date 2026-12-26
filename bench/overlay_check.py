@@ -1,11 +1,8 @@
-"""Check the GNOME overlay extension on a disposable nested GNOME Shell.
+"""What the assistant does around a task, on a disposable nested GNOME Shell: the pointer that shows
+each action, Guide drawings, hold-to-talk, shortcuts and questions. orb_check.py tests its looks.
 
     bench/isolated.sh bench/overlay_check.py              # GNOME Shell extension
-    bench/isolated.sh bench/overlay_check.py --fallback   # GTK 3 window for other desktops
-
-Installs the extension only into the nested shell's throwaway home, drives the activity hub
-through the same methods OpenSky calls, saves screenshots, and clicks and types into the
-overlay like a user. Prints PASS/FAIL per check.
+    bench/isolated.sh bench/overlay_check.py --fallback [light]  # GTK 3 window for other desktops
 """
 import os
 import subprocess
@@ -99,142 +96,178 @@ def find(name, roles=("button", "push button")):
     return None
 
 
-def ocr_find(path, word):
-    """Screen position of a button label read from a screenshot (lowest match wins, so
-    button rows beat the same word in a sentence above them). GTK 3 on Wayland reports
-    accessibility positions relative to its window, so the fallback test reads pixels."""
-    from PIL import Image, ImageOps
-    from vision import LANG, TESS
-    best = None
-    scale = 3
-    with Image.open(path) as image:
-        full = image.convert("L")
-        # The overlay is the large dark area below the top bar: read only that region.
-        body = full.crop((0, 40, full.width, full.height))
-        box = body.point(lambda v: 255 if v < 26 else 0).getbbox()
-        left, top = (box[0], box[1] + 40) if box else (0, 40)
-        gray = full.crop((left, top, box[2], box[3] + 40) if box else (0, 40, full.width, full.height))
-        for index, variant in enumerate((gray, ImageOps.invert(gray))):
-            big = path.with_suffix(f".ocr{index}.png")
-            variant.resize((gray.width * scale, gray.height * scale), Image.LANCZOS).save(big)
-            try:
-                tsv = subprocess.run([str(TESS), str(big), "-", "--tessdata-dir", str(LANG), "-l", "eng",
-                                      "--psm", "11", "-c", "tessedit_create_tsv=1"],
-                                     capture_output=True, text=True).stdout
-            finally:
-                big.unlink(missing_ok=True)
-            for line in tsv.splitlines()[1:]:
-                cols = line.split("\t")
-                if len(cols) == 12 and cols[11].strip().strip(".,") == word:
-                    x, y, w, h = (int(v) // scale for v in cols[6:10])
-                    if best is None or y + top > best[1]:
-                        best = (x + w // 2 + left, y + h // 2 + top)
-    return best
-
-
-def window_origin(path):
-    """Top-left of the fallback window on screen: the first long run of its dark glass.
-    (Stray dark wallpaper pixels never form a 150-pixel-wide row.)"""
-    from PIL import Image
-    with Image.open(path) as image:
-        gray = image.convert("L")
-        width, height = gray.size
-        pixels = gray.load()
-        for y in range(40, height):
-            dark = [x for x in range(width) if pixels[x, y] < 26]
-            if len(dark) >= 150:
-                # The capsule's corners are rounded: its left edge is lower down.
-                left = min(next(x for x in range(width) if pixels[x, row] < 26)
-                           for row in range(y, min(height, y + 30))
-                           if any(pixels[x, row] < 26 for x in range(width)))
-                return left, y
-    return 0, 0
-
-
-def fallback_find(path, name, roles=("button", "push button")):
-    """GTK 3 on Wayland reports positions relative to its window; add the window origin."""
-    point = find(name, roles)
-    if not point:
-        return None
-    x, y = window_origin(path)
-    return point[0] + x, point[1] + y
-
-
 def fallback():
-    """The GTK 3 fallback window, as used on KDE, Hyprland, XFCE and other desktops."""
+    """The GTK 3 assistant as on XFCE (X11): the same circle, capsule and panel, without a shell
+    extension. Mutter is the compositor and its own Xwayland the X server."""
+    import json
+    from orb_check import activity_hub, difference, usage
+    import orb_check
+    folder = orb_check.out = out / "fallback"
+    folder.mkdir(exist_ok=True)
     global APP
     APP = "opensky-overlay"
-    shell = nested.Shell(out / "shell-fallback.log")
+    shell = nested.Shell(folder / "shell.log", x11=True)
     session = child = None
+    script = str(ROOT / "overlay_window.py")
+    launch = ["/usr/bin/python3", "-I", script]
+    if extra := os.environ.get("OPENSKY_GI_CAIRO"):
+        # python3-gi-cairo unpacked into a folder, for a machine where it is not installed
+        launch = ["/usr/bin/python3", "-I", "-c", "import gi, runpy, sys; gi.__path__.append(%r); sys.argv = sys.argv[1:]; "
+                  "runpy.run_path(sys.argv[0], run_name='__main__')" % extra, script]
+    clicks = folder / "clicks.txt"
+    clicks.write_text("")
+    place = Path(shell.home) / "config/opensky/assistant.json"
     try:
-        bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-        owner = Gio.bus_own_name_on_connection(bus, "org.opensky.Voice", Gio.BusNameOwnerFlags.NONE, None, None)
-        import activity
-        commands = []
-        hub = activity.Hub(bus, lambda action, argument: (commands.append((action, argument)), (True, ""))[1])
-        child = subprocess.Popen(["/usr/bin/python3", "-I", str(ROOT / "overlay_window.py")],
-                                 env=shell.app_env(), stdout=subprocess.DEVNULL, start_new_session=True,
-                                 stderr=open(out / "fallback.log", "w"))
-        hub.trusted_pids.add(child.pid)
+        shell.launch(str(ROOT / ".venv/bin/python"), "-I", str(ROOT / "bench/backdrop.py"), str(clicks), "dark")
+        if "light" not in sys.argv:              # as on XFCE: a dark theme, no colour preference
+            theme = Path(shell.home) / "config/gtk-3.0/settings.ini"
+            theme.parent.mkdir(parents=True, exist_ok=True)
+            theme.write_text("[Settings]\ngtk-theme-name=Adwaita-dark\n")
+        pump(5)
+        env = shell.x11_env()
         session = nested.NestedSession()
         session.start()
-        deadline = time.monotonic() + 15
-        while not hub.subscribers and time.monotonic() < deadline:
-            pump(.1)
-        check("fallback subscribed", hub.subscribers)
-        hub.task_started("Open Firefox", controlling=True)
+        pump(1)
+
+        def picture(name):
+            return orb_check.shot(session, name)
+        empty = picture("0-empty")
+        import activity
+        log = open(folder / "fallback.log", "w")
+        real = activity.Hub
+
+        def start_child(*args):
+            hub = real(*args)
+            nonlocal child
+            if not child or child.poll() is not None:
+                child = subprocess.Popen(launch, env=env, stdout=log, stderr=log,
+                                         start_new_session=True)
+            hub.trusted_pids.add(child.pid)
+            return hub
+        activity.Hub = start_child
+        commands = []
+        hub, owner, _ = activity_hub(commands)
+        check("it connects", hub.subscribers)
+        W, H = nested.SIZE
+        x, y = W - 66, round(10 + .72 * (H - 76))
+        spot = (x, y, x + 56, y + 56)
+        wide = (x - 300, y, x - 14, y + 56)   # short of the shadow
+
+        def click(cx, cy, button="left"):
+            session.screenshot()
+            session.pointer(cx, cy, button)
+            pump(.6)
+
+        def press(name):
+            point = find(name)
+            if point:
+                click(*point)
+            return bool(point)
+        idle = picture("1-idle")
+        check("the circle is on screen", difference(empty, idle, spot) > 6)
+        corners = [difference(empty, idle, (cx, cy, cx + 4, cy + 4)) for cx in (x, x + 52) for cy in (y, y + 52)]
+        check("no rectangle around it", max(corners) < 32 and difference(empty, idle, wide) < 2, corners)
+        cost = usage(child.pid, 4)
+        check("idle it costs nothing", cost < 1, f"{cost:.1f}%")
+        before = clicks.read_text()
+        click(x - 60, y + 28)
+        check("the invisible canvas lets clicks through", clicks.read_text() != before)
+        before = clicks.read_text()
+        click(x + 3, y + 3)
+        check("so do the circle's corners", clicks.read_text() != before)
+
+        hub.microphone("listening")
+        quiet = picture("2-quiet")
+        for level in (.1, .5, .9, .4, .7, .9, .8, .9, .6, .9):
+            hub.last_level = 0
+            hub.level(level)
+            pump(.06)
+        session.screenshot()
+        check("the waveform follows the voice", difference(quiet, picture("2-loud"), spot) > 2)
+        hub.partial("open firefox and find the news")
+        pump(.5)
+        check("words open the capsule", difference(quiet, picture("3-capsule"), wide) > 6)
+        session.screenshot()
+        session.pointer(200, 740, "move")        # hovering it would keep the capsule open
+        hub.microphone("off")
+        hub.final("open firefox and find the news")
+        hub.task_started("Open Firefox and find the news", controlling=True)
         hub.action("started", "desktop_type", {"text": "hunter2"})
         pump(1)
-        shot(session, "f1-working")
-        check("fallback shows live step", has("Typing text") and not has("hunter2"))
-        approval = hub.approval("review", "Allow OpenSky to Press “Send”?", "Approve lets it do exactly this once.")
-        pump(1.5)
-        path = shot(session, "f2-approval")
-        approve = fallback_find(path, "Approve")
-        check("fallback approval buttons", approve and find("Reject") and find("Cancel"))
-        if approve:
-            session.screenshot()
-            session.pointer(*approve, "left")
-            pump(1)
-        check("fallback Approve reaches OpenSky", ("approve", approval) in commands,
-              f"{commands} clicked={approve} raw={find('Approve')} origin={window_origin(path)}")
-        path = shot(session, "f3-after-approve")  # panel stays open until OpenSky resolves
-        stop = fallback_find(path, "Stop")
-        if stop:
-            session.screenshot()
-            session.pointer(*stop, "left")
-            pump(1)
+        one = picture("4-working")
+        pump(.3)
+        check("the ring turns while it works", difference(one, picture("4-working-b"), spot) > .5)
+        pump(3.5)
+        left = difference(empty, picture("4-later"), wide)
+        check("the capsule closes by itself", left < 2, f"{left:.1f}")
+        click(x + 28, y + 28)
+        picture("5-panel")
+        check("a click opens the panel", find("Quit OpenSky") and has("Typing text") and not has("hunter2"))
+        check("Stop reaches OpenSky", press("Stop now") and ("stop", "") in commands, commands[-2:])
+        check("Guide reaches OpenSky", press("Guide") and ("mode", "guide") in commands, commands[-2:])
+        entry = find("Instruction for OpenSky", roles=None)
+        if entry:
+            click(*entry)
+            session.type_text("summarize this page")
+            from portal import key_symbols
+            session.chord(key_symbols("Return", []))
+            pump(.8)
+        check("typing works in the panel", ("instruct", "summarize this page") in commands, commands[-2:])
+        check("and sending closes it", not find("Quit OpenSky"))
+        hub.finished("finished", "I found five relevant events.")
+        pump(.6)
+        picture("6-done")
+
+        asked = hub.approval("review", "Allow OpenSky to press “Send”?", "This happens once.")
+        pump(1)
+        picture("7-question")
+        check("a question opens the panel and Yes answers it", press("Yes") and ("approve", asked) in commands, commands[-2:])
         hub.resolve("approve")
-        check("fallback Stop reaches OpenSky", ("stop", "") in commands, f"{commands[-1:]}")
-        # Desktop shortcuts: a second launch forwards to the running overlay, opens no window.
-        before = len(commands)
-        second = subprocess.run(["/usr/bin/python3", "-I", str(ROOT / "overlay_window.py"), "voice"],
-                                env=shell.app_env(), capture_output=True, timeout=15)
+        pump(.8)
+        check("the panel closes after it", not find("Quit OpenSky"))
+
+        pump(8)
+        session.screenshot()
+        session.pointer(x + 28, y + 28, "drag", 400, 300)
         pump(1)
-        check("shortcut launch forwards to the running overlay",
-              second.returncode == 0 and ("voice", "") in commands[before:], f"{commands[before:]}")
-        approve_try = subprocess.run(["/usr/bin/python3", "-I", str(ROOT / "overlay_window.py"), "approve"],
-                                     env=shell.app_env(), capture_output=True, timeout=15)
-        pump(1)
-        check("shortcuts cannot approve", approve_try.returncode != 0
-              and not any(c[0] == "approve" for c in commands[before:]))
-        # OpenSky restarts quickly: the same overlay reconnects, no second window starts.
+        moved = picture("8-dragged")
+        there = (372, 272, 428, 328)
+        check("it can be dragged anywhere", difference(empty, moved, there) > 6 and difference(empty, moved, spot) < 2)
+        check("and the place is saved", place.exists(), place.exists() and json.loads(place.read_text()))
+
+        def run(word):
+            code = subprocess.run([*launch, word], env=env, capture_output=True,
+                                  timeout=15).returncode
+            pump(.8)
+            return code
+        session.screenshot()
+        session.pointer(200, 740, "move")        # the mouse pointer is in these pictures too
+        count = len(commands)
+        check("a desktop shortcut reaches the running one", run("voice") == 0 and ("voice", "") in commands[count:])
+        check("shortcuts cannot approve", run("approve") != 0 and not any(c[0] == "approve" for c in commands[count:]))
+        run("hide")
+        check("hide hides it", difference(empty, picture("9-hidden"), there) < 2)
+        run("hide")
+        check("and brings it back", difference(empty, picture("9-back"), there) > 6)
+
+        hub.closing()
+        pump(.25)
+        check("quit removes it at once", difference(empty, picture("10-quit"), there) < 2)
         hub.close()
         Gio.bus_unown_name(owner)
-        pump(1.5)
-        owner = Gio.bus_own_name_on_connection(bus, "org.opensky.Voice", Gio.BusNameOwnerFlags.NONE, None, None)
-        hub = activity.Hub(bus, lambda action, argument: (commands.append((action, argument)), (True, ""))[1])
-        import voice_window
-        os.environ["OPENSKY_OVERLAY"] = "window"
-        spawned = voice_window.start_overlay_window(hub)
-        deadline = time.monotonic() + 8
-        while not hub.subscribers and time.monotonic() < deadline:
-            pump(.1)
-        check("quick restart reuses the open overlay", spawned is None and hub.subscribers and child.poll() is None)
+        old = child
+        hub, owner, _ = activity_hub(commands)
+        check("a quick restart reuses it, in the same place", child is old and hub.subscribers
+              and difference(empty, picture("11-restarted"), there) > 6)
         hub.close()
         Gio.bus_unown_name(owner)
         pump(7)
-        check("fallback window exits after OpenSky closes", child.poll() is not None)
+        check("after OpenSky closes its process ends", child.poll() is not None)
+        log.flush()
+        errors = [line for line in (folder / "fallback.log").read_text().splitlines()
+                  if any(w in line for w in ("Traceback", "Error", "CRITICAL", "WARNING"))
+                  and "impl_GetExtents" not in line]       # GTK 3 answering this test's own reading
+        check("no errors in its log", not errors, errors[:4])
     finally:
         if child and child.poll() is None:
             child.terminate()
@@ -273,39 +306,24 @@ def main():
             pump(.1)
         check("overlay subscribed over D-Bus", hub.subscribers, f"{list(hub.subscribers)}")
 
-        shot(session, "01-idle")
-        check("idle capsule visible", has("Ready") and find("OpenSky activity"))
-
-        hub.microphone("listening")
-        for level in (.1, .5, .9, .4, .7, .2, .8, .3, .6, .9, .5, .2, .7, .4, .9, .3, .6, .8):
-            hub.last_level = 0
-            hub.level(level)
-            pump(.07)
-        hub.partial("open firefox and search for")
-        shot(session, "02-listening")
-        check("listening with live transcript", has("Listening") and has("open firefox and search for"))
-
-        hub.final("Open Firefox and search for upcoming hackathons")
         hub.task_started("Open Firefox and search for upcoming hackathons", controlling=True)
         hub.status("Opening Firefox")
-        shot(session, "03-executing")
-        check("executing shows the real action", has("Working") and has("Opening Firefox"))
 
         # Companion (Freefall's Drop): flies to the action target, then fades so the planner's
         # frames show the app, not the pointer drawing.
-        def orange_near(path, x, y):
+        def accent_near(path, x, y):
             from PIL import Image
             with Image.open(path) as image:
                 sx = image.width / (session.logical or session.native)[0]
                 box = image.convert("RGB").crop((int(x * sx), int(y * sx), int((x + 30) * sx), int((y + 30) * sx)))
-                return sum(1 for r, g, b in box.getdata() if r > 200 and 60 < g < 160 and b < 110)
+                return sum(1 for r, g, b in box.getdata() if abs(r - 129) < 45 and abs(g - 140) < 45 and b > 200)
         hub.companion(900, 420)
         pump(.9)
-        landed = orange_near(shot(session, "03b-companion"), 900, 420)
-        check("companion lands on the action target", landed > 40, f"{landed} orange pixels")
+        landed = accent_near(shot(session, "03b-companion"), 900, 420)
+        check("companion lands on the action target", landed > 40, f"{landed} accent pixels")
         pump(1.4)
-        faded = orange_near(shot(session, "03c-companion-faded"), 900, 420)
-        check("companion fades after landing", faded < 5, f"{faded} orange pixels")
+        faded = accent_near(shot(session, "03c-companion-faded"), 900, 420)
+        check("companion fades after landing", faded < 5, f"{faded} pixels")
 
         # Hold-to-talk: hold Super+Alt+Space, release to send. The extension watches the
         # modifiers because Wayland never reports a shortcut's release.
@@ -347,122 +365,56 @@ def main():
                 return sum(1 for pixel in crop.getdata() if test(*pixel))
         blue = colour_in(drawn, (150, 290, 390, 380), lambda r, g, b: b > 200 and r < 90)
         check("box drawn in its colour", blue > 150, f"{blue} blue pixels")
-        orange = colour_in(drawn, (410, 370, 530, 530), lambda r, g, b: r > 200 and 60 < g < 160 and b < 110)
-        check("arrow drawn in canopy", orange > 60, f"{orange} orange pixels")
+        accent = colour_in(drawn, (410, 370, 530, 530), lambda r, g, b: abs(r - 129) < 45 and abs(g - 140) < 45 and b > 200)
+        check("arrow drawn in the accent colour", accent > 60, f"{accent} pixels")
         hub.draw(fastdrive.drawing("clear", screen, screen, engine))
         pump(.6)
         cleared = colour_in(shot(session, "03f-guide-clear"), (150, 290, 390, 380), lambda r, g, b: b > 200 and r < 90)
         check("clear removes drawings", cleared < 10, f"{cleared} blue pixels")
 
-        # Confirmation pill at the step: Skip and Now, a countdown, and no panel pop-up.
-        asked = hub.approval("confirm", "Allow OpenSky to click “Delete”?", "Fast Drive stopped.",
-                             countdown=60, at=(700, 360))
-        pump(1.2)
-        shot(session, "03d-confirm-pill")
-        now_button = find("Allow this step now")
-        check("confirmation pill at the step", now_button and find("Skip this step") and has("s"),
-              f"{now_button}")
-        check("step question does not open the panel", not find("Reject"))
-        if now_button:
-            session.screenshot()  # sets the pointer's coordinate space
-            session.pointer(*now_button, "left")
-            pump(.8)
-        check("Now reaches OpenSky as approve", ("approve", asked) in commands, f"{commands[-1:]}")
-        hub.resolve("approve", "Approved once.")
-        pump(.6)
-        check("pill closes after the answer", not find("Allow this step now"))
-
         hub.action("started", "desktop_type", {"text": "my password is hunter2"})
-        shot(session, "04-typing")
-        check("typed text never shown", has("Typing text") and not has("hunter2"))
-
-        approval = hub.approval("review", "Allow OpenSky to Press “Send”?",
-                                "OpenSky stopped before a sensitive action. Approve lets it do exactly this once.")
+        pump(.5)
+        check("typed text never shown", not has("hunter2"))
+        approval = hub.approval("review", "Allow OpenSky to press “Send”?", "This happens once.")
+        pump(1)
         shot(session, "05-approval")
-        approve = find("Approve")
-        check("approval expands with buttons", approve and find("Reject") and find("Cancel"))
+        approve = find("Yes")
+        check("a question opens the panel", approve and find("No"))
         if approve:
             session.screenshot()
             session.pointer(*approve, "left")
             pump(1)
-        check("Approve click reaches OpenSky", ("approve", approval) in commands, f"{commands}")
+        check("the answer reaches OpenSky", ("approve", approval) in commands, f"{commands[-2:]}")
         hub.resolve("approve", "Approved once. Resuming…")
-        shot(session, "06-resolved")
-        check("panel collapses after approval", not find("Reject"))
+        pump(.8)
+        check("the panel closes after it", not find("No"))
 
-        # Expand by clicking the capsule, then type a new instruction into the entry.
-        capsule = find("OpenSky activity")
-        if capsule:
+        from portal import key_symbols
+        for combo, wanted in ((("v", ["super", "alt"]), ("voice", "")), (("m", ["super", "alt"]), ("mic", "")),
+                              (("x", ["super", "alt"]), ("stop", ""))):
             session.screenshot()
-            session.pointer(*capsule, "left")
-            pump(1)
-        shot(session, "07-expanded")
-        entry = find("Instruction for OpenSky", roles=None)
-        check("capsule click expands panel", entry and has("Recent"))
-        check("popover shows the talk shortcut", has("Hold Super+Alt+Space to talk"))
+            session.chord(key_symbols(*combo))
+            pump(.6)
+            check(f"shortcut {wanted[0]}", wanted in commands, f"{commands[-2:]}")
+        session.chord(key_symbols("e", ["super", "alt"]))
+        pump(.8)
         guide = find("Guide: OpenSky shows you where, never clicks")
-        check("Drive / Guide switch present", guide and find("Drive: OpenSky does the task"))
+        check("shortcut opens the panel", guide and find("Drive: OpenSky does the task"))
         if guide:
             session.screenshot()
             session.pointer(*guide, "left")
-            pump(1)
+            pump(.6)
         check("Guide switch reaches OpenSky", ("mode", "guide") in commands, f"{commands[-2:]}")
-        hub.mode_changed("guide")
-        pump(.4)
-        shot(session, "07b-popover-guide")
-        if entry:
-            session.screenshot()
-            session.pointer(*entry, "left")
-            pump(.5)
-            session.type_text("summarize this page")
-            from portal import key_symbols
-            session.chord(key_symbols("Return", []))
-            pump(1)
-        check("typed instruction reaches OpenSky", ("instruct", "summarize this page") in commands,
-              f"{commands[-2:]}")
-        shot(session, "08-after-typing")
-
-        hub.finished("finished", "I found five relevant events.")
-        shot(session, "09-completed")
-        check("completion message shown", has("I found five relevant events") and has("Done"))
-
-        # Stop button sends a real stop command.
-        stop = find("Stop now")
-        if stop:
-            session.screenshot()
-            session.pointer(*stop, "left")
-            pump(1)
-        check("Stop button reaches OpenSky", ("stop", "") in commands, f"{commands[-1:]}")
+        session.chord(key_symbols("e", ["super", "alt"]))
+        pump(.6)
 
         before = len(hub.timeline)
         hub.publish("task.progress", "same message", state="PROCESSING")
         hub.publish("task.progress", "same message", state="PROCESSING")
         check("duplicate events suppressed", len(hub.timeline) == before + 1)
-
         hub.close()
         Gio.bus_unown_name(owner)
-        pump(1.5)
-        shot(session, "10-disconnected")
-        check("disconnect shows offline", has("Offline") and has("not running"))
-        pump(7)
-        shot(session, "11-hidden")
-        check("offline overlay hides after a few seconds", not has("Offline"))
-
-        # Opened by the user, then OpenSky closes while idle: the capsule must not stay behind.
-        owner = Gio.bus_own_name_on_connection(bus, "org.opensky.Voice", Gio.BusNameOwnerFlags.NONE, None, None)
-        hub = activity.Hub(bus, command)
-        pump(3)
-        for _ in range(2):                       # hide it, then ask for it back
-            session.screenshot()
-            session.chord(key_symbols("o", ["super", "alt"]))
-            pump(1)
-        shot(session, "12-brought-back")
-        check("the shortcut brings the capsule back", hub.subscribers and (has("Ready") or has("OpenSky")))
-        hub.close()
-        Gio.bus_unown_name(owner)
-        pump(1.5)
-        shot(session, "12-closed-idle")
-        check("the capsule leaves when OpenSky closes", not has("Offline") and not has("not running"))
+        pump(1)
         log = (out / "shell.log").read_text(errors="replace").splitlines()
         errors = [line for line in log if "opensky" in line.lower()
                   and any(w in line.lower() for w in ("error", "warn", "exception"))]

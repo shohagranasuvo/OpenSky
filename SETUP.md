@@ -13,6 +13,12 @@ sudo apt install git curl pulseaudio-utils python3-venv python3-gi python3-pil \
   tesseract-ocr-eng fonts-dejavu-core
 ```
 
+On KDE Plasma, Hyprland, Sway, XFCE and other desktops without GNOME Shell, add what the floating assistant draws with:
+
+```bash
+sudo apt install python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1
+```
+
 ## 2. Connect Codex for text and AI tasks
 
 Install the [Codex CLI](https://developers.openai.com/codex/cli/) and sign in. Check the account from the same user account that will run OpenSky.
@@ -150,10 +156,13 @@ bench/isolated.sh bench/run_drive.py --engine fast            # Fast Drive (Free
 
 Results, raw planner events and final screenshots go to `bench/results/`.
 
-The live activity overlay has its own disposable-desktop checks:
+The app and the floating assistant have their own disposable-desktop checks:
 
 ```bash
-bench/isolated.sh bench/overlay_check.py             # GNOME extension: states, approvals, panel, stop
+bench/isolated.sh bench/lifecycle.py                 # launch, minimize, close to tray, quit, crash, relaunch
+bench/isolated.sh bench/orb_check.py [light]         # the circle: every look, dragging, clicks, idle cost
+bench/isolated.sh bench/ui_check.py [light]          # screenshots of the window and all settings
+bench/isolated.sh bench/overlay_check.py             # pointer, Guide drawings, shortcuts, questions
 bench/isolated.sh bench/overlay_check.py --fallback  # the window used on KDE, Hyprland, XFCE
 bench/isolated.sh bench/overlay_e2e.py               # the real app with real Codex tasks
 ```

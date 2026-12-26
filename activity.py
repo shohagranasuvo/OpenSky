@@ -37,7 +37,7 @@ XML = f"""
 STATES = ("IDLE", "LISTENING", "PROCESSING", "EXECUTING", "SPEAKING", "WAITING_FOR_INPUT",
           "WAITING_FOR_APPROVAL", "PAUSED", "COMPLETED", "ERROR", "DISCONNECTED")
 COMMANDS = ("approve", "reject", "cancel", "stop", "pause", "resume", "mic", "voice",
-            "instruct", "show", "talk", "mode", "window")
+            "instruct", "show", "talk", "mode", "window", "quit")
 
 # Fixed, user-facing wording for OpenSky's own status labels.
 STATUS = {
@@ -160,15 +160,16 @@ class Hub:
         self.subscribers = {}           # unique name -> NameOwnerChanged subscription
         self.trusted_pids = set()       # fallback overlay processes OpenSky started
         self.registration = 0
+        self.closed = False
         self.task_id = ""
         self.timeline = deque(maxlen=14)
-        self.last_level = 0.0
+        self.last_level = self.last_speech = 0.0
         self.last_key = None
         self.decay = 0
         self.state = {
             "state": "IDLE", "message": "Ready for your next instruction.", "task": "",
             "instruction": "", "response": "", "partial": "", "approval": None,
-            "mic": "off", "level": 0.0, "controlling": False, "mode": "drive",
+            "mic": "off", "level": 0.0, "controlling": False, "mode": "drive", "speaking": False,
             "controls": {"pause": False, "resume": False, "stop": False},
         }
         if connection is None:
@@ -187,6 +188,12 @@ class Hub:
             self.connection.unregister_object(self.registration)
             self.registration = 0
         self._cancel_settle()
+
+    def closing(self):
+        """Quit: every overlay takes its icon off the screen now, before the slower cleanup."""
+        self._cancel_settle()
+        self.publish("session.closing", "", state="DISCONNECTED", timeline=False)
+        self.closed = True  # a worker that ends late must not bring the icon back
 
     def _trusted(self, sender):
         try:
@@ -254,6 +261,8 @@ class Hub:
 
     # ---- events ----------------------------------------------------------------------
     def publish(self, kind, message="", *, state=None, timeline=True, **fields):
+        if self.closed:
+            return None
         message = redact(message)
         if kind != "microphone.level":
             key = (kind, message, state, json.dumps(fields, sort_keys=True, default=str))
@@ -362,6 +371,18 @@ class Hub:
             return None
         return self.publish("companion.target", "", timeline=False,
                             target={"x": round(float(x)), "y": round(float(y))})
+
+    def speech(self, level):
+        """How loud the spoken reply is right now, 0..1; None when it ends."""
+        now = time.monotonic()
+        if self.closed or level is not None and now - self.last_speech < .04:
+            return None
+        self.last_speech = now
+        speaking, self.state["speaking"] = level is not None, level is not None
+        event = {"type": "speech.level", "session_id": self.session_id, "sequence": next(self.sequence),
+                 "speaking": speaking, "level": round(max(0.0, min(1.0, level or 0.0)), 3)}
+        self._send(event)
+        return event
 
     def draw(self, spec):
         """A Guide drawing in screen pixels (Freefall's draw grammar, parsed). Labels are redacted

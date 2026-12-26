@@ -218,3 +218,20 @@ nested desktop and checked by screenshot.
 - Planner time is still 2.5–4 s to the first action and about 3 s a round on the ChatGPT plan.
 - No time limit on a running task: Freefall's 2 minutes and 10 rounds, the classic engine's
   30 minutes and the 30-minute screen access no longer end one (`bench/run_drive.py long`).
+
+## Floating assistant and redesign (26 Dec 2026)
+
+- Lifecycle: closing the window hides it while the tray icon or the circle can bring it back;
+  Quit tells the overlay first, then ends the tray, planner, voice and input processes. The same
+  path handles SIGTERM. A relaunch during quit starts afterwards. `bench/lifecycle.py` 23/23.
+- The top capsule is gone. `orb.js` draws a 56 px glass circle with live blur that opens into a
+  capsule, and a panel. `bench/orb_check.py` 20/20 dark and light.
+- `overlay_window.py` is the same circle for desktops without GNOME Shell: 27/27 on X11 in dark
+  and light. The layer-shell path (KDE, Sway, Hyprland) has not run on such a desktop yet.
+  It needs `python3-gi-cairo`; without that package the old window could not draw its waveform.
+- One set of design tokens (`theme.py`, `sky.css`) for the window, settings and setup.
+- Raising the window from the tray or circle goes through the extension: GNOME otherwise only
+  shows "OpenSky is ready".
+- Idle cost of the circle is within the noise of the shell's own; 240 tasks added 2–3 MB.
+- Not checked: tasks planned by a real model (the ChatGPT account was out of credits), so
+  `mcp_e2e.py` ran with its scripted planner (15/15). `voice_e2e.py` 11/11, unit tests 257.

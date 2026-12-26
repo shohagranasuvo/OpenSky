@@ -1,4 +1,5 @@
-// OpenSky Live Activity: a floating capsule at the top centre of the screen.
+// OpenSky Live Activity: the floating assistant (orb.js), the pointer companion and Guide's ink.
+// The circle is on screen exactly while OpenSky runs: it follows the app's name on the session bus.
 // It shows only what the OpenSky app reports over its private D-Bus channel.
 // Nothing here simulates progress: every state, message and waveform bar comes from an event.
 import Cairo from 'cairo';
@@ -7,7 +8,6 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
-import Mtk from 'gi://Mtk';
 import Pango from 'gi://Pango';
 import PangoCairo from 'gi://PangoCairo';
 import Shell from 'gi://Shell';
@@ -16,20 +16,13 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {LABELS, Orb, Panel} from './orb.js';
+
 const BUS = 'org.opensky.Voice';
 const PATH = '/org/opensky/Activity';
 const IFACE = 'org.opensky.Activity';
 const STOP_IFACE = 'org.local.UbuntuDesktopControl';
 const STOP_PATH = '/org/local/UbuntuDesktopControl';
-const WAVE_BARS = 18;
-
-const LABELS = {
-    IDLE: 'Ready', LISTENING: 'Listening', PROCESSING: 'Thinking', EXECUTING: 'Working',
-    SPEAKING: 'Reply', WAITING_FOR_INPUT: 'Your turn', WAITING_FOR_APPROVAL: 'Approval needed',
-    PAUSED: 'Paused', COMPLETED: 'Done', ERROR: 'Problem', DISCONNECTED: 'Offline',
-};
-const BUSY = new Set(['PROCESSING', 'EXECUTING', 'LISTENING']);
-
 // "<Super><Alt>space" -> [ok, key, modifier mask], without Gtk (not loaded in GNOME Shell).
 export function parseAccelerator(accel) {
     const names = {super: Clutter.ModifierType.SUPER_MASK, alt: Clutter.ModifierType.MOD1_MASK,
@@ -43,49 +36,6 @@ export function parseAccelerator(accel) {
     return [Boolean(key), key, mods];
 }
 
-function clock(seconds) {
-    const date = GLib.DateTime.new_from_unix_local(Math.floor(seconds || 0));
-    return date ? date.format('%H:%M:%S') : '';
-}
-
-const Wave = GObject.registerClass(
-class OpenSkyWave extends St.DrawingArea {
-    _init() {
-        super._init({style_class: 'opensky-wave', y_align: Clutter.ActorAlign.CENTER});
-        this.levels = new Array(WAVE_BARS).fill(0);
-        this.live = false;
-    }
-
-    push(level) {
-        this.levels.push(Math.max(0, Math.min(1, level)));
-        this.levels.shift();
-        this.queue_repaint();
-    }
-
-    setLive(live) {
-        if (this.live === live)
-            return;
-        this.live = live;
-        this.levels.fill(0);
-        this.queue_repaint();
-    }
-
-    vfunc_repaint() {
-        const cr = this.get_context();
-        const [width, height] = this.get_surface_size();
-        const color = this.get_theme_node().get_foreground_color();
-        cr.setSourceRGBA(color.red / 255, color.green / 255, color.blue / 255, 0.95);
-        const step = width / WAVE_BARS;
-        const bar = Math.max(2, step * 0.55);
-        this.levels.forEach((level, i) => {
-            const h = Math.max(2, level * (height - 2));
-            cr.rectangle(i * step + (step - bar) / 2, (height - h) / 2, bar, h);
-        });
-        cr.fill();
-        cr.$dispose();
-    }
-});
-
 // ---- companion: Freefall's "Drop", ported ------------------------------------------
 // A pointer that glides on an arc to where the next action lands, with a trail and a state
 // pill. Design tokens, shape and flight math follow Freefall's Theme.swift, BuddyViews.swift
@@ -94,9 +44,9 @@ class OpenSkyWave extends St.DrawingArea {
 const DROP = {size: 28, pad: 6, tip: 3, pillGap: 37, trail: 12, trailStep: 0.022, maxTilt: 40,
     speed: 1.6, hold: 0.7, fade: 0.4};
 const STATE_COLORS = {  // [hi, base, deep] in 0..1
-    canopy: [[1.0, 0.561, 0.380], [1.0, 0.384, 0.200], [0.890, 0.290, 0.110]],
-    hold: [[0.949, 0.651, 0.0], [0.949, 0.651, 0.0], [0.831, 0.541, 0.0]],
-    cutaway: [[0.890, 0.212, 0.353], [0.890, 0.212, 0.353], [0.890, 0.212, 0.353]],
+    canopy: [[0.655, 0.702, 0.988], [0.506, 0.549, 0.973], [0.220, 0.741, 0.973]],
+    hold: [[0.796, 0.835, 0.882], [0.580, 0.639, 0.722], [0.392, 0.455, 0.545]],
+    cutaway: [[0.988, 0.647, 0.647], [0.973, 0.443, 0.443], [0.937, 0.267, 0.267]],
 };
 const DROP_STATE = {WAITING_FOR_APPROVAL: 'hold', PAUSED: 'hold', WAITING_FOR_INPUT: 'hold', ERROR: 'cutaway'};
 
@@ -193,7 +143,6 @@ class OpenSkyCompanion extends St.Widget {
         this._tick = 0;
         this._state = 'IDLE';
         this._kind = 'canopy';
-        this._holding = false;
         this._pointUntil = 0;
         this._pointLabel = '';
         this.connect('destroy', () => {
@@ -213,7 +162,7 @@ class OpenSkyCompanion extends St.Widget {
         }
         if (!this._pointUntil)
             this._pillLabel.text = word || '';
-        this._pillDot.style = `background-color: ${{canopy: '#FF6233', hold: '#F2A600', cutaway: '#E3365A'}[kind]};`;
+        this._pillDot.style = `background-color: ${{canopy: '#818CF8', hold: '#94A3B8', cutaway: '#F87171'}[kind]};`;
         if (['IDLE', 'COMPLETED', 'DISCONNECTED'].includes(state))
             this._hide();
     }
@@ -224,24 +173,6 @@ class OpenSkyCompanion extends St.Widget {
         if (label)
             this._pillLabel.text = label;
         this.flyTo(x, y);
-    }
-
-    setConfirm(request, pill) {
-        if (request && request.kind === 'confirm' && request.at) {
-            this._holding = true;
-            const at = request.at;
-            if (!this._tip || Math.hypot(this._tip.x - at.x, this._tip.y - at.y) > 2 || !this.visible)
-                this.flyTo(at.x, at.y);
-            pill.show_for(request, at);
-        } else {
-            pill.dismiss();
-            if (this._holding) {
-                this._holding = false;
-                this._landed = GLib.get_monotonic_time() / 1e6;
-                if (!this._tick && this.visible)
-                    this._tick = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => this._step());
-            }
-        }
     }
 
     flyTo(x, y) {
@@ -309,10 +240,6 @@ class OpenSkyCompanion extends St.Widget {
             this._landed = now - DROP.hold;
             this._pillLabel.text = LABELS[this._state] || '';
         }
-        if (this._holding && !this._flight) {
-            this.opacity = 255;
-            return false;  // stays at the step until the question is answered
-        }
         if (this._landed) {
             const since = now - this._landed;
             if (since >= DROP.hold + DROP.fade) {
@@ -334,7 +261,7 @@ class OpenSkyCompanion extends St.Widget {
             const k = i / (DROP.trail - 1);
             const size = Math.max(1, Math.round(7 - 6 * k));
             const p = flightPose(this._flight, t).point;
-            dot.style = `background-color: rgba(255, 98, 51, ${(0.45 * (1 - k)).toFixed(2)}); ` +
+            dot.style = `background-color: rgba(129, 140, 248, ${(0.45 * (1 - k)).toFixed(2)}); ` +
                 `border-radius: ${size}px;`;
             dot.set_size(size, size);
             dot.set_position(Math.round(p.x - size / 2), Math.round(p.y - size / 2));
@@ -363,7 +290,7 @@ const NAMED_COLORS = {red: '#FF3B30', orange: '#FF9500', yellow: '#FFCC00', gree
 export function inkColor(spec) {
     let hex = NAMED_COLORS[String(spec || '').toLowerCase()] || String(spec || '');
     if (!/^#([0-9a-f]{6}|[0-9a-f]{8})$/i.test(hex))
-        hex = '#FF6233';  // canopy, Freefall's default ink
+        hex = '#818CF8';  // the accent
     const v = n => parseInt(hex.slice(n, n + 2), 16) / 255;
     return [v(1), v(3), v(5), hex.length === 9 ? v(7) : 1];
 }
@@ -675,609 +602,38 @@ class OpenSkyInkLayer extends St.DrawingArea {
     }
 });
 
-// Freefall's confirmation pill: the question at the step it is about, under the Drop, with a
-// countdown. Running out of time means no (OpenSky's job enforces the same deadline).
-export const ConfirmPill = GObject.registerClass(
-class OpenSkyConfirmPill extends St.BoxLayout {
-    _init(extension) {
-        super._init({style_class: 'opensky-confirm-pill', reactive: true, visible: false});
-        this._extension = extension;
-        this._request = null;
-        this._timer = 0;
-        const dot = new St.Widget({style_class: 'opensky-confirm-dot', y_align: Clutter.ActorAlign.CENTER});
-        this._summary = new St.Label({style_class: 'opensky-confirm-summary', y_align: Clutter.ActorAlign.CENTER});
-        this._summary.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        this._count = new St.Label({style_class: 'opensky-confirm-count', y_align: Clutter.ActorAlign.CENTER});
-        this._skip = new St.Button({style_class: 'opensky-confirm-skip', label: 'Skip', can_focus: true,
-            accessible_name: 'Skip this step'});
-        this._now = new St.Button({style_class: 'opensky-confirm-now', label: 'Now', can_focus: true,
-            accessible_name: 'Allow this step now'});
-        this._skip.connect('clicked', () => this._answer('reject'));
-        this._now.connect('clicked', () => this._answer('approve'));
-        for (const child of [dot, this._summary, this._count, this._skip, this._now])
-            this.add_child(child);
-        this.connect('destroy', () => this._stopTimer());
-    }
-
-    show_for(request, tip) {
-        const changed = this._request?.id !== request.id;
-        this._request = request;
-        this._summary.text = request.title.replace(/^Allow OpenSky to /, '').replace(/\?$/, '');
-        this.visible = true;
-        this._place(tip);
-        this._tickCount();
-        if (changed || !this._timer)
-            this._startTimer();
-    }
-
-    dismiss() {
-        this._request = null;
-        this.visible = false;
-        this._stopTimer();
-    }
-
-    _answer(action) {
-        const request = this._request;
-        if (!request)
-            return;
-        this._skip.reactive = this._now.reactive = false;
-        this._extension.command(action, request.id, () => {
-            this._skip.reactive = this._now.reactive = true;
-        });
-    }
-
-    _place(tip) {
-        const monitor = Main.layoutManager.primaryMonitor;
-        const [, width] = this.get_preferred_width(-1);
-        const [, height] = this.get_preferred_height(width);
-        const body = {x: tip.x + 13, y: tip.y + 13};
-        let x = body.x - width / 2, y = body.y + DROP.pillGap - height / 2;
-        if (monitor) {
-            const margin = 8;
-            x = width >= monitor.width - 2 * margin ? monitor.x + monitor.width - margin - width
-                : Math.max(monitor.x + margin, Math.min(x, monitor.x + monitor.width - margin - width));
-            if (y + height > monitor.y + monitor.height - margin)
-                y = body.y - DROP.pillGap - height / 2;
-            y = Math.max(monitor.y + margin, Math.min(y, monitor.y + monitor.height - margin - height));
-        }
-        this.set_position(Math.round(x), Math.round(y));
-    }
-
-    _tickCount() {
-        const deadline = this._request?.deadline;
-        this._count.visible = Boolean(deadline);
-        if (deadline)
-            this._count.text = `${Math.max(0, Math.ceil(deadline - Date.now() / 1000))}s`;
-    }
-
-    _startTimer() {
-        this._stopTimer();
-        this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
-            this._tickCount();
-            return GLib.SOURCE_CONTINUE;
-        });
-    }
-
-    _stopTimer() {
-        if (this._timer)
-            GLib.source_remove(this._timer);
-        this._timer = 0;
-    }
-});
-
-const Overlay = GObject.registerClass(
-class OpenSkyOverlay extends St.BoxLayout {
-    _init(extension) {
-        super._init({
-            style_class: 'opensky-overlay', orientation: Clutter.Orientation.VERTICAL,
-            reactive: true, x_align: Clutter.ActorAlign.CENTER,
-        });
-        this._extension = extension;
-        this._state = {state: 'DISCONNECTED', message: 'OpenSky is not running. Click to open.',
-            timeline: [], controls: {}, mic: 'off', approval: null, task: '', instruction: '',
-            response: '', partial: '', controlling: false};
-        this._expanded = false;
-        this._pinned = false;
-        this._autoExpanded = false;
-        this._grab = null;
-        this._pulse = false;
-        this._hintText = '';
-
-        // Compact capsule
-        this._capsule = new St.Button({style_class: 'opensky-capsule', reactive: true, can_focus: false,
-            track_hover: true, x_align: Clutter.ActorAlign.CENTER, accessible_name: 'OpenSky activity'});
-        const row = new St.BoxLayout({style_class: 'opensky-capsule-row'});
-        this._capsule.set_child(row);
-        this._ring = new St.Bin({style_class: 'opensky-ring', y_align: Clutter.ActorAlign.CENTER});
-        this._ring.set_child(new St.Icon({
-            gicon: Gio.icon_new_for_string(`${extension.path}/opensky.svg`), icon_size: 20,
-        }));
-        this._dot = new St.Widget({style_class: 'opensky-dot', y_align: Clutter.ActorAlign.CENTER});
-        this._badge = new St.Label({style_class: 'opensky-badge', y_align: Clutter.ActorAlign.CENTER});
-        this._message = new St.Label({style_class: 'opensky-message', y_align: Clutter.ActorAlign.CENTER,
-            x_expand: true});
-        this._message.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        this._wave = new Wave();
-        this._controlIcon = new St.Icon({style_class: 'opensky-status-icon opensky-control-icon',
-            icon_name: 'input-mouse-symbolic', icon_size: 14, y_align: Clutter.ActorAlign.CENTER,
-            visible: false});
-        this._micIcon = new St.Icon({style_class: 'opensky-status-icon', icon_name: 'microphone-disabled-symbolic',
-            icon_size: 14, y_align: Clutter.ActorAlign.CENTER});
-        for (const child of [this._ring, this._dot, this._badge, this._message, this._wave,
-            this._controlIcon, this._micIcon])
-            row.add_child(child);
-        this._capsule.connect('clicked', () => this.toggleExpanded(true));
-        this.add_child(this._capsule);
-
-        // Expanded panel
-        this._panel = new St.BoxLayout({style_class: 'opensky-panel', orientation: Clutter.Orientation.VERTICAL,
-            visible: false, reactive: true});
-        this.add_child(this._panel);
-        this._task = this._field('Task');
-        this._said = this._field('You said');
-        this._live = this._field('Now');
-        this._reply = this._field('Answer');
-
-        this._approvalBox = new St.BoxLayout({style_class: 'opensky-approval',
-            orientation: Clutter.Orientation.VERTICAL, visible: false});
-        this._approvalTitle = new St.Label({style_class: 'opensky-approval-title'});
-        this._approvalTitle.clutter_text.line_wrap = true;
-        this._approvalDetail = new St.Label({style_class: 'opensky-approval-detail'});
-        this._approvalDetail.clutter_text.line_wrap = true;
-        const choices = new St.BoxLayout({style_class: 'opensky-buttons'});
-        this._approve = this._button('Approve', 'opensky-approve', () => this._answer('approve'));
-        this._reject = this._button('Reject', 'opensky-reject', () => this._answer('reject'));
-        this._cancelApproval = this._button('Cancel', 'opensky-plain', () => this._answer('cancel'));
-        for (const b of [this._approve, this._reject, this._cancelApproval])
-            choices.add_child(b);
-        this._approvalBox.add_child(this._approvalTitle);
-        this._approvalBox.add_child(this._approvalDetail);
-        this._approvalBox.add_child(choices);
-        this._panel.insert_child_at_index(this._approvalBox, 0);
-
-        this._timelineTitle = new St.Label({style_class: 'opensky-field-title', text: 'Recent'});
-        this._timeline = new St.BoxLayout({style_class: 'opensky-timeline',
-            orientation: Clutter.Orientation.VERTICAL});
-        this._panel.add_child(this._timelineTitle);
-        this._panel.add_child(this._timeline);
-
-        const inputRow = new St.BoxLayout({style_class: 'opensky-input-row'});
-        this._entry = new St.Entry({style_class: 'opensky-entry', hint_text: 'Tell OpenSky what to do…',
-            accessible_name: 'Instruction for OpenSky',
-            can_focus: true, x_expand: true});
-        this._entry.clutter_text.connect('activate', () => this._send());
-        this._entry.clutter_text.connect('key-press-event', (_actor, event) => {
-            if (event.get_key_symbol() === Clutter.KEY_Escape) {
-                this._releaseKeyboard();
-                return Clutter.EVENT_STOP;
-            }
-            return Clutter.EVENT_PROPAGATE;
-        });
-        this._entry.connect('button-press-event', () => {
-            this._takeKeyboard();
-            return Clutter.EVENT_PROPAGATE;
-        });
-        this._askMic = this._iconButton('audio-input-microphone-symbolic', 'Talk', () => this._command('voice'),
-            'opensky-ask-mic');
-        inputRow.add_child(this._askMic);
-        inputRow.add_child(this._entry);
-        inputRow.add_child(this._iconButton('mail-send-symbolic', 'Send', () => this._send()));
-        this._panel.add_child(inputRow);
-
-        const controls = new St.BoxLayout({style_class: 'opensky-buttons opensky-controls'});
-        this._micButton = this._iconButton('audio-input-microphone-symbolic', 'Microphone on/off',
-            () => this._command('mic'));
-        this._pauseButton = this._iconButton('media-playback-pause-symbolic', 'Pause task', () => this._command('pause'));
-        this._resumeButton = this._iconButton('media-playback-start-symbolic', 'Resume task', () => this._command('resume'));
-        this._stopButton = this._iconButton('media-playback-stop-symbolic', 'Stop now', () => this.stop(),
-            'opensky-stop');
-        this._openButton = this._iconButton('view-restore-symbolic', 'Open OpenSky', () => this._openApp());
-        this._collapseButton = this._iconButton('go-up-symbolic', 'Collapse', () => this.toggleExpanded(true, false));
-        this._hint = new St.Label({style_class: 'opensky-hint', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
-        this._hint.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        for (const b of [this._pauseButton, this._resumeButton, this._stopButton, this._hint,
-            this._openButton, this._collapseButton])
-            controls.add_child(b);
-        this._panel.add_child(controls);
-
-        // Freefall's popover order: header, ask field, talk hint, mode, then what is
-        // happening now, recent activity and the controls.
-        this._header = new St.BoxLayout({style_class: 'opensky-pop-header'});
-        this._header.add_child(new St.Icon({gicon: Gio.icon_new_for_string(`${extension.path}/opensky.svg`),
-            icon_size: 16, y_align: Clutter.ActorAlign.CENTER}));
-        this._header.add_child(new St.Label({style_class: 'opensky-pop-title', text: 'OpenSky',
-            y_align: Clutter.ActorAlign.CENTER, x_expand: true}));
-        this._statusDot = new St.Widget({style_class: 'opensky-pop-dot', y_align: Clutter.ActorAlign.CENTER});
-        this._statusWord = new St.Label({style_class: 'opensky-pop-status', y_align: Clutter.ActorAlign.CENTER});
-        this._header.add_child(this._statusDot);
-        this._header.add_child(this._statusWord);
-
-        this._talkHint = new St.Label({style_class: 'opensky-talk-hint'});
-        this._talkHint.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-
-        this._modeRow = new St.BoxLayout({style_class: 'opensky-mode-row'});
-        this._modeButtons = {};
-        for (const [mode, label, tip] of [['drive', 'Drive', 'OpenSky does the task'],
-            ['guide', 'Guide', 'OpenSky shows you where, never clicks']]) {
-            const button = new St.Button({label, style_class: 'opensky-mode-button', can_focus: true,
-                reactive: true, x_expand: true, toggle_mode: false, accessible_name: `${label}: ${tip}`});
-            button.connect('clicked', () => this._command('mode', mode));
-            this._modeRow.add_child(button);
-            this._modeButtons[mode] = button;
-        }
-
-        const order = [this._header, this._approvalBox, inputRow, this._talkHint, this._modeRow,
-            this._task.box, this._said.box, this._live.box, this._reply.box,
-            this._timelineTitle, this._timeline, controls];
-        for (const child of order) {
-            if (child.get_parent())
-                this._panel.remove_child(child);
-            this._panel.add_child(child);
-        }
-
-        this.connect('captured-event', (_actor, event) => this._outside(event));
-        this._render();
-    }
-
-    _talkWords() {
-        const [combo] = this._extension._settings?.get_strv('hold-to-talk') ?? [];
-        if (!combo)
-            return '';
-        return combo.replace(/<([A-Za-z]+)>/g, (_m, name) => `${name[0].toUpperCase()}${name.slice(1).toLowerCase()}+`)
-            .replace(/\+([a-z])/, (_m, c) => `+${c.toUpperCase()}`).replace(/^([a-z])/, c => c.toUpperCase());
-    }
-
-    _field(title) {
-        const box = new St.BoxLayout({style_class: 'opensky-field', orientation: Clutter.Orientation.VERTICAL});
-        box.add_child(new St.Label({style_class: 'opensky-field-title', text: title}));
-        const value = new St.Label({style_class: 'opensky-field-value'});
-        value.clutter_text.line_wrap = true;
-        value.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        box.add_child(value);
-        this._panel.add_child(box);
-        return {box, value};
-    }
-
-    _button(label, style, callback) {
-        const button = new St.Button({label, style_class: `opensky-button ${style}`, can_focus: true,
-            reactive: true, x_expand: true});
-        button.connect('clicked', callback);
-        return button;
-    }
-
-    _iconButton(icon, tip, callback, style = '') {
-        const button = new St.Button({style_class: `opensky-icon-button ${style}`, can_focus: true,
-            reactive: true, track_hover: true, accessible_name: tip, y_align: Clutter.ActorAlign.CENTER});
-        button.set_child(new St.Icon({icon_name: icon, icon_size: 16}));
-        button.connect('clicked', callback);
-        button.connect('notify::hover', () => {
-            this._hint.text = button.hover ? tip : this._hintText;
-        });
-        return button;
-    }
-
-    // ---- keyboard: grab only while the user types in the entry ------------------------
-    _takeKeyboard() {
-        if (!this._grab) {
-            this._grab = Main.pushModal(this, {actionMode: Shell.ActionMode.POPUP});
-            if ((this._grab.get_seat_state() & Clutter.GrabState.KEYBOARD) === 0) {
-                Main.popModal(this._grab);
-                this._grab = null;
-                return;
-            }
-        }
-        this._entry.grab_key_focus();
-    }
-
-    _releaseKeyboard() {
-        if (this._grab) {
-            Main.popModal(this._grab);
-            this._grab = null;
-        }
-        if (this._entry.clutter_text.has_key_focus())
-            global.stage.set_key_focus(null);
-    }
-
-    _outside(event) {
-        if (!this._grab)
-            return Clutter.EVENT_PROPAGATE;
-        const type = event.type();
-        if (type !== Clutter.EventType.BUTTON_PRESS && type !== Clutter.EventType.TOUCH_BEGIN)
-            return Clutter.EVENT_PROPAGATE;
-        const source = global.stage.get_event_actor(event);
-        if (source && this.contains(source))
-            return Clutter.EVENT_PROPAGATE;
-        this._releaseKeyboard();
-        return Clutter.EVENT_PROPAGATE;
-    }
-
-    // ---- actions ---------------------------------------------------------------------
-    _send() {
-        const text = this._entry.get_text().trim();
-        if (!text)
-            return;
-        this._command('instruct', text, ok => {
-            if (ok) {
-                this._entry.set_text('');
-                this._releaseKeyboard();
-            }
-        });
-    }
-
-    _answer(choice) {
-        const approval = this._state.approval;
-        if (!approval)
-            return;
-        const buttons = [this._approve, this._reject, this._cancelApproval];
-        buttons.forEach(b => (b.reactive = false));
-        this._command(choice, approval.id, () => buttons.forEach(b => (b.reactive = true)));
-    }
-
-    _command(action, argument = '', done = null) {
-        this._extension.command(action, argument, (ok, message) => {
-            if (message || !ok)
-                this._setHint(message || 'Not available right now.');
-            if (done)
-                done(ok);
-        });
-    }
-
-    stop() {
-        this._extension.stop();
-    }
-
-    _openApp() {
-        if (this._state.state === 'DISCONNECTED')
-            this._extension.launch();
-        else
-            this._command('show');
-    }
-
-    _setHint(text) {
-        this._hintText = text;
-        this._hint.text = text;
-    }
-
-    get busy() {
-        return ['PROCESSING', 'EXECUTING'].includes(this._state.state);
-    }
-
-    get expanded() {
-        return this._expanded;
-    }
-
-    toggleExpanded(fromUser, value = null) {
-        if (this._state.state === 'DISCONNECTED' && fromUser && value === null) {
-            this._extension.launch();
-            return;
-        }
-        const next = value === null ? !this._expanded : value;
-        if (fromUser)
-            this._pinned = next;
-        this._autoExpanded = !fromUser && next;
-        if (next === this._expanded)
-            return;
-        this._expanded = next;
-        if (!next)
-            this._releaseKeyboard();
-        this._panel.visible = next;
-        if (next) {
-            this._panel.opacity = 0;
-            this._panel.ease({opacity: 255, duration: 160, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
-        }
-        this._extension.place();
-    }
-
-    // ---- events ----------------------------------------------------------------------
-    apply(event) {
-        const s = this._state;
-        if (event.type === 'companion.draw') {
-            if (event.ink && this._extension.ink)
-                this._extension.ink.add(event.ink);
-            return;
-        }
-        if (event.type === 'companion.target') {
-            if (event.target && this._extension.companion)
-                this._extension.companion.flyTo(event.target.x, event.target.y);
-            return;
-        }
-        if (event.type === 'snapshot') {
-            Object.assign(s, event);
-            s.timeline = event.timeline || [];
-            this._setHint('');
-        } else if (event.type === 'microphone.level') {
-            if (s.mic === 'listening')
-                this._wave.push(event.level || 0);
-            return;
-        } else {
-            for (const key of ['state', 'controls', 'mic', 'controlling', 'task', 'instruction',
-                'response', 'partial', 'approval', 'mode'])
-                if (key in event)
-                    s[key] = event[key];
-            if (event.message)
-                s.message = event.message;
-            if (event.message && !['transcript.partial', 'action.completed', 'session.ready',
-                'microphone.started', 'microphone.stopped'].includes(event.type)) {
-                s.timeline.push({time: event.timestamp, type: event.type, message: event.message});
-                s.timeline = s.timeline.slice(-14);
-            }
-        }
-        this._extension.companion?.setState(s.state, LABELS[s.state] || '');
-        if (this._extension.companion && this._extension.confirmPill)
-            this._extension.companion.setConfirm(s.approval, this._extension.confirmPill);
-        // Expand for questions and approvals; collapse again afterwards unless pinned.
-        // A step question with a place on screen is asked by the pill there, not the panel.
-        const atStep = Boolean(s.approval && s.approval.kind === 'confirm' && s.approval.at);
-        const needsUser = (Boolean(s.approval) && !atStep) || s.state === 'WAITING_FOR_INPUT';
-        if (needsUser && !this._expanded)
-            this.toggleExpanded(false, true);
-        else if (!needsUser && this._autoExpanded && !this._pinned)
-            this.toggleExpanded(false, false);
-        this._render();
-    }
-
-    disconnected() {
-        this._extension.confirmPill?.dismiss();
-        this._extension.ink?.clearAll();
-        Object.assign(this._state, {state: 'DISCONNECTED', message: 'OpenSky is not running. Click to open.',
-            approval: null, controls: {}, mic: 'off', controlling: false, partial: ''});
-        if (this._autoExpanded)
-            this.toggleExpanded(false, false);
-        this._render();
-    }
-
-    _render() {
-        const s = this._state;
-        for (const name of Object.keys(LABELS)) {
-            this._capsule.remove_style_class_name(`state-${name.toLowerCase()}`);
-            this._panel.remove_style_class_name(`state-${name.toLowerCase()}`);
-        }
-        this._capsule.add_style_class_name(`state-${s.state.toLowerCase()}`);
-        this._panel.add_style_class_name(`state-${s.state.toLowerCase()}`);
-
-        let text = s.message || '';
-        if (s.approval)
-            text = s.approval.title;
-        else if (s.mic === 'listening' && s.partial)
-            text = `“${s.partial}”`;
-        else if (['COMPLETED', 'SPEAKING', 'WAITING_FOR_INPUT'].includes(s.state) && s.response)
-            text = s.response; // show the result itself, not just "Task completed"
-        this._badge.text = LABELS[s.state] || s.state;
-        this._message.text = text;
-        const listening = s.mic === 'listening';
-        this._wave.setLive(listening);
-        this._wave.visible = listening;
-        this._micIcon.icon_name = listening ? 'audio-input-microphone-symbolic'
-            : s.mic === 'muted' ? 'microphone-sensitivity-muted-symbolic' : 'microphone-disabled-symbolic';
-        this._micIcon.remove_style_class_name('mic-live');
-        this._micIcon.remove_style_class_name('mic-muted');
-        if (listening)
-            this._micIcon.add_style_class_name('mic-live');
-        else if (s.mic === 'muted')
-            this._micIcon.add_style_class_name('mic-muted');
-        this._micIcon.visible = s.state !== 'DISCONNECTED';
-        this._controlIcon.visible = Boolean(s.controlling) && ['PROCESSING', 'EXECUTING'].includes(s.state);
-        this._setPulse(BUSY.has(s.state));
-
-        // Panel
-        this._task.value.text = s.task || '';
-        this._task.box.visible = Boolean(s.task);
-        this._said.value.text = s.partial ? `“${s.partial}”` : s.instruction || '';
-        this._said.box.visible = Boolean(s.partial || s.instruction) && s.instruction !== s.task;
-        this._live.value.text = s.message || '';
-        this._reply.value.text = s.response || '';
-        this._reply.box.visible = Boolean(s.response);
-        this._approvalBox.visible = Boolean(s.approval);
-        if (s.approval) {
-            this._approvalTitle.text = s.approval.title;
-            this._approvalDetail.text = s.approval.detail || '';
-            this._approvalDetail.visible = Boolean(s.approval.detail);
-            const options = s.approval.options || [];
-            this._approve.visible = options.includes('approve');
-            this._reject.visible = options.includes('reject');
-            this._cancelApproval.visible = options.includes('cancel');
-        }
-        this._timeline.destroy_all_children();
-        for (const item of (s.timeline || []).slice(-6).reverse()) {
-            const line = new St.Label({style_class: 'opensky-timeline-item',
-                text: `${clock(item.time)}   ${item.message}`});
-            line.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-            this._timeline.add_child(line);
-        }
-        this._timelineTitle.visible = (s.timeline || []).length > 0;
-        const controls = s.controls || {};
-        const online = s.state !== 'DISCONNECTED';
-        this._pauseButton.visible = Boolean(controls.pause);
-        this._resumeButton.visible = Boolean(controls.resume);
-        this._stopButton.visible = online;
-        this._micButton.visible = online;
-        this._micButton.child.icon_name = listening ? 'audio-input-microphone-symbolic'
-            : 'microphone-disabled-symbolic';
-        this._statusWord.text = !online ? 'Not running' : s.state === 'IDLE' ? 'Ready' : LABELS[s.state] || s.state;
-        for (const name of Object.keys(LABELS))
-            this._statusDot.remove_style_class_name(`state-${name.toLowerCase()}`);
-        this._statusDot.add_style_class_name(`state-${s.state.toLowerCase()}`);
-        const mode = s.mode || 'drive';
-        this._modeRow.visible = online;
-        for (const [name, button] of Object.entries(this._modeButtons)) {
-            if (name === mode)
-                button.add_style_class_name('checked');
-            else
-                button.remove_style_class_name('checked');
-        }
-        const talk = this._talkWords();
-        this._talkHint.text = talk ? `Hold ${talk} to talk from any app   ·   Instant: “scroll down”` : '';
-        this._talkHint.visible = online && Boolean(talk);
-        this._askMic.visible = online;
-        if (listening)
-            this._askMic.add_style_class_name('live');
-        else
-            this._askMic.remove_style_class_name('live');
-        this._live.box.visible = Boolean(s.task) || BUSY.has(s.state);
-        this._entry.reactive = online;
-        this._entry.hint_text = !online ? 'Open OpenSky to give instructions'
-            : s.task && BUSY.has(s.state) ? 'New instruction (replaces the current task)…'
-                : mode === 'guide' ? 'Ask OpenSky to show you something…' : 'Ask OpenSky to do something…';
-        this._extension.place();
-    }
-
-    _setPulse(on) {
-        if (on === this._pulse)
-            return;
-        this._pulse = on;
-        this._dot.remove_all_transitions();
-        this._dot.opacity = 255;
-        if (on) {
-            this._dot.ease({opacity: 80, duration: 700, mode: Clutter.AnimationMode.EASE_IN_OUT_SINE,
-                repeatCount: -1, autoReverse: true});
-        }
-    }
-
-    destroy() {
-        this._releaseKeyboard();
-        this._dot.remove_all_transitions();
-        super.destroy();
-    }
-});
-
 export default class OpenSkyActivity extends Extension {
     enable() {
         this._settings = this.getSettings();
+        this._state = this._offline();
         this._session = '';
         this._sequence = 0;
         this._connected = false;
-        this._everConnected = false;
-        this._recentlyLost = false;
-        this._userShown = false;
-        this._hideTimer = 0;
         this._cancellable = new Gio.Cancellable();
         this._lastWindows = '';
         this._windowsSent = 0;
-        this._windowTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => this._reportWindows());
-        this._overlay = new Overlay(this);
-        Main.layoutManager.addTopChrome(this._overlay, {trackFullscreen: true});
-        // Not chrome: it adds no input region, so it can never take a click.
+        this._windowTimer = this._raising = 0;
+        this.panel = null;
+        this.orb = new Orb(this);
+        this.panel = new Panel(this);
+        // Above every window, fullscreen ones too. Hidden chrome takes no input at all.
+        Main.layoutManager.addTopChrome(this.panel);
+        Main.layoutManager.addTopChrome(this.orb);
+        // Not chrome: these add no input region, so they can never take a click.
         this.ink = new InkLayer(null);
         Main.layoutManager.uiGroup.add_child(this.ink);
         this.companion = new Companion();
         Main.layoutManager.uiGroup.add_child(this.companion);
         this.ink._companion = this.companion;
-        // The pill takes clicks, so it is chrome; hidden chrome adds no input region.
-        this.confirmPill = new ConfirmPill(this);
-        Main.layoutManager.addTopChrome(this.confirmPill);
 
         this._signals = [];
         const watch = (object, signal, callback) => this._signals.push([object, object.connect(signal, callback)]);
-        watch(Main.layoutManager, 'monitors-changed', () => this.place());
-        watch(Main.layoutManager.panelBox, 'notify::height', () => this.place());
-        watch(Main.layoutManager.panelBox, 'notify::visible', () => this.place());
-        watch(global.display, 'notify::focus-window', () => {
-            if (this._settings.get_string('monitor') !== 'primary')
-                this.place();
-        });
-        watch(this._overlay, 'notify::width', () => this.place());
+        watch(Main.layoutManager, 'monitors-changed', () => this.orb.place());
+        watch(Main.layoutManager.panelBox, 'notify::visible', () => this.orb.place());
+        watch(global.display, 'in-fullscreen-changed', () => this.orb.place());
         watch(this._settings, 'changed::visible', () => this._updateVisible());
-        watch(this._settings, 'changed::monitor', () => this.place());
+        watch(St.Settings.get(), 'notify::color-scheme', () => this._updateTheme());
+        this._updateTheme();
 
         this._eventSub = Gio.DBus.session.signal_subscribe(BUS, IFACE, 'Event', PATH, null,
             Gio.DBusSignalFlags.NONE, (_c, _s, _p, _i, _n, params) => this._event(params));
@@ -1295,17 +651,14 @@ export default class OpenSkyActivity extends Extension {
         this._keys = [];
         const keys = [
             ['toggle-overlay', () => {
-                if (this._overlay.visible)
-                    this._settings.set_boolean('visible', false);
+                if (this._connected)
+                    this._settings.set_boolean('visible', !this._settings.get_boolean('visible'));
                 else
-                    this._show();
+                    this.launch();
             }],
             ['voice-input', () => this.command('voice', '')],
             ['toggle-mic', () => this.command('mic', '')],
-            ['toggle-panel', () => {
-                this._show();
-                this._overlay.toggleExpanded(true, !this._overlay.expanded);
-            }],
+            ['toggle-panel', () => this._togglePanel()],
             ['stop-task', () => this.stop()],
             ['hold-to-talk', () => this._holdToTalk()],
         ];
@@ -1314,16 +667,14 @@ export default class OpenSkyActivity extends Extension {
                 Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP, callback);
             this._keys.push(name);
         }
-        this._updateVisible();
     }
 
     disable() {
-        if (this._windowTimer)
-            GLib.source_remove(this._windowTimer);
-        this._windowTimer = 0;
-        if (this._talkPoll)
-            GLib.source_remove(this._talkPoll);
-        this._talkPoll = 0;
+        for (const timer of ['_windowTimer', '_talkPoll', '_retry', '_raising']) {
+            if (this[timer])
+                GLib.source_remove(this[timer]);
+            this[timer] = 0;
+        }
         for (const name of this._keys || [])
             Main.wm.removeKeybinding(name);
         this._keys = [];
@@ -1332,10 +683,6 @@ export default class OpenSkyActivity extends Extension {
             Gio.bus_unwatch_name(this._watch);
         if (this._eventSub)
             Gio.DBus.session.signal_unsubscribe(this._eventSub);
-        if (this._hideTimer)
-            GLib.source_remove(this._hideTimer);
-        if (this._retry)
-            GLib.source_remove(this._retry);
         if (this._connected) {
             Gio.DBus.session.call(BUS, PATH, IFACE, 'Unsubscribe', null, null,
                 Gio.DBusCallFlags.NO_AUTO_START, 1000, null, null);
@@ -1344,22 +691,16 @@ export default class OpenSkyActivity extends Extension {
             object.disconnect(id);
         this._signals = [];
         this.ink?.destroy();
-        this.ink = null;
         this.companion?.destroy();
-        this.companion = null;
-        if (this.confirmPill) {
-            Main.layoutManager.removeChrome(this.confirmPill);
-            this.confirmPill.destroy();
+        for (const actor of [this.panel, this.orb]) {
+            if (!actor)
+                continue;
+            Main.layoutManager.removeChrome(actor);
+            actor.destroy();
         }
-        this.confirmPill = null;
-        if (this._overlay) {
-            Main.layoutManager.removeChrome(this._overlay);
-            this._overlay.destroy();
-        }
-        this._overlay = null;
-        this._settings = null;
-        this._cancellable = null;
-        this._watch = this._eventSub = this._hideTimer = this._retry = 0;
+        this.ink = this.companion = this.panel = this.orb = null;
+        this._settings = this._cancellable = null;
+        this._watch = this._eventSub = 0;
         this._connected = false;
     }
 
@@ -1386,7 +727,7 @@ export default class OpenSkyActivity extends Extension {
             this._retry = 0;
         }
         this._call('Subscribe', null, '(s)', (reply, error) => {
-            if (!this._overlay)
+            if (!this.orb)
                 return;
             if (error) {
                 // OpenSky owns its bus name a moment before the activity object exists.
@@ -1404,49 +745,61 @@ export default class OpenSkyActivity extends Extension {
             const snapshot = JSON.parse(reply.deepUnpack()[0]);
             this._session = snapshot.session_id;
             this._sequence = snapshot.sequence;
-            this._connected = this._everConnected = true;
-            this._recentlyLost = false;
-            if (this._hideTimer) {
-                GLib.source_remove(this._hideTimer);
-                this._hideTimer = 0;
-            }
-            this._overlay.apply(snapshot);
+            this._connected = true;
+            // Hiding the circle with its shortcut lasts for one run of OpenSky.
+            if (!this._settings.get_boolean('visible'))
+                this._settings.set_boolean('visible', true);
+            if (!this._windowTimer)
+                this._windowTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => this._reportWindows());
+            this._apply(snapshot);
             this._updateVisible();
         });
     }
 
+    _offline() {
+        return {state: 'DISCONNECTED', message: '', timeline: [], controls: {}, mic: 'off', approval: null,
+            task: '', instruction: '', response: '', partial: '', controlling: false};
+    }
+
+    // OpenSky asked to come forward (tray, this circle, a second launch). Its window may still
+    // be on its way to the screen, so look for it for a moment.
+    _raise(pid) {
+        if (this._raising)
+            GLib.source_remove(this._raising);
+        let tries = 0;
+        const attempt = () => {
+            const win = global.display.list_all_windows().filter(w => w.get_pid() === pid &&
+                w.get_window_type() === Meta.WindowType.NORMAL && !w.get_transient_for())[0];
+            if (win?.has_focus() && !win.minimized || ++tries > 25) {
+                this._raising = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            if (win)
+                Main.activateWindow(win);
+            return GLib.SOURCE_CONTINUE;
+        };
+        this._raising = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 60, attempt);
+    }
+
+    // Quit, a crash or a logout: everything of OpenSky leaves the screen now.
     _vanished() {
-        if (this._retry) {
-            GLib.source_remove(this._retry);
-            this._retry = 0;
+        for (const timer of ['_retry', '_windowTimer', '_raising']) {
+            if (this[timer])
+                GLib.source_remove(this[timer]);
+            this[timer] = 0;
         }
-        const was = this._connected;
         this._connected = false;
         this._session = '';
         this._sequence = 0;
-        if (!this._overlay)
-            return;
-        const working = this._overlay.busy;
-        this._overlay.disconnected();
-        if (was)
-            this._userShown = false;   // opening the capsule was for this run of OpenSky only
-        // Closed while idle: leave with the app. Gone in the middle of a task: say so first.
-        if (was && working) {
-            this._recentlyLost = true;
-            if (this._hideTimer)
-                GLib.source_remove(this._hideTimer);
-            this._hideTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 4, () => {
-                this._hideTimer = 0;
-                this._recentlyLost = false;
-                this._updateVisible();
-                return GLib.SOURCE_REMOVE;
-            });
-        }
-        this._updateVisible();
+        this._state = this._offline();
+        this.panel?.close(true);
+        this.orb?.vanish();
+        this.ink?.clearAll();
+        this.companion?.setState('DISCONNECTED', '');
     }
 
     _event(params) {
-        if (!this._overlay || !this._connected)
+        if (!this.orb || !this._connected)
             return;
         let event;
         try {
@@ -1461,7 +814,53 @@ export default class OpenSkyActivity extends Extension {
         if (event.sequence <= this._sequence)
             return; // duplicate or stale
         this._sequence = event.sequence;
-        this._overlay.apply(event);
+        if (event.type === 'session.closing')
+            this._vanished();
+        else
+            this._apply(event);
+    }
+
+    _apply(event) {
+        const s = this._state;
+        switch (event.type) {
+        case 'companion.draw':
+            if (event.ink)
+                this.ink.add(event.ink);
+            return;
+        case 'companion.target':
+            if (event.target) {
+                this.panel.makeWay(event.target);
+                this.orb.makeWay(event.target);
+                this.companion.flyTo(event.target.x, event.target.y);
+            }
+            return;
+        case 'window.raise':
+            this._raise(event.pid);
+            return;
+        case 'microphone.level':
+            this.orb.level(event.level || 0);
+            return;
+        case 'speech.level':
+            this.orb.speech(event.speaking, event.level || 0);
+            return;
+        case 'snapshot':
+            Object.assign(s, event);
+            s.timeline = event.timeline || [];
+            break;
+        default:
+            for (const key of ['state', 'controls', 'mic', 'controlling', 'task', 'instruction',
+                'response', 'partial', 'approval', 'mode'])
+                if (key in event)
+                    s[key] = event[key];
+            if (event.message)
+                s.message = event.message;
+            if (event.message && !['transcript.partial', 'action.completed', 'session.ready',
+                'microphone.started', 'microphone.stopped'].includes(event.type))
+                s.timeline = [...s.timeline, {time: event.timestamp, message: event.message}].slice(-14);
+        }
+        this.companion.setState(s.state, LABELS[s.state] || '');
+        this.orb.apply(s, event.type);
+        this.panel.apply(s, event.type);
     }
 
     // Private mode needs to know where windows are, which Wayland tells no client. The
@@ -1568,57 +967,38 @@ export default class OpenSkyActivity extends Extension {
             Main.notify('OpenSky', 'Install OpenSky to use the live activity overlay.');
     }
 
-    // ---- layout ----------------------------------------------------------------------
-    _show() {
-        // An explicit request shows the overlay even while OpenSky is not running.
-        this._userShown = true;
-        if (!this._settings.get_boolean('visible'))
-            this._settings.set_boolean('visible', true);
-        else
-            this._updateVisible();
+    // ---- showing -----------------------------------------------------------------------
+    _togglePanel() {
+        if (!this._connected) {
+            this.launch();
+            return;
+        }
+        this._settings.set_boolean('visible', true);
+        this.panel.toggle(true);
+        if (this.panel.open)
+            this.panel.focusEntry();   // opened from the keyboard: type straight away, Escape closes
     }
 
     _updateVisible() {
-        if (!this._overlay)
-            return;
-        const wanted = this._settings.get_boolean('visible');
-        if (!wanted)
-            this._userShown = false;
-        // While OpenSky is not running, stay hidden unless the user asked to see it.
-        const hideOffline = !this._connected && !this._recentlyLost && !this._userShown &&
-            this._settings.get_boolean('hide-when-closed');
-        this._overlay.visible = wanted && !hideOffline;
-        this.place();
-    }
-
-    _monitor() {
-        const layout = Main.layoutManager;
-        const mode = this._settings.get_string('monitor');
-        let index = layout.primaryIndex;
-        if (mode === 'pointer') {
-            const [x, y] = global.get_pointer();
-            index = global.display.get_monitor_index_for_rect(new Mtk.Rectangle({x, y, width: 1, height: 1}));
-        } else if (mode === 'focused' && global.display.focus_window) {
-            index = global.display.focus_window.get_monitor();
+        if (this._connected && this._settings.get_boolean('visible')) {
+            this.orb.appear();
+        } else {
+            this.panel.close(true);
+            this.orb.vanish();
         }
-        return layout.monitors[index] || layout.primaryMonitor;
     }
 
-    place() {
-        const overlay = this._overlay;
-        if (!overlay || !overlay.visible)
-            return;
-        const monitor = this._monitor();
-        if (!monitor)
-            return;
-        const panel = Main.layoutManager.panelBox;
-        let top = monitor.y;
-        // Sit just below the top bar when it is shown on this monitor.
-        if (panel.visible && panel.height > 0 && panel.y <= monitor.y + 1 &&
-            panel.x < monitor.x + monitor.width && panel.x + panel.width > monitor.x)
-            top += panel.height;
-        const [, natural] = overlay.get_preferred_width(-1);
-        const width = Math.min(natural, monitor.width - 16);
-        overlay.set_position(Math.round(monitor.x + (monitor.width - width) / 2), top + 6);
+    _updateTheme() {
+        const light = St.Settings.get().color_scheme !== St.SystemColorScheme.PREFER_DARK;
+        this.orb.light = this.panel.light = light;
+    }
+
+    talkWords() {
+        const [combo] = this._settings.get_strv('hold-to-talk');
+        const [ok, key] = parseAccelerator(combo || '');
+        if (!ok)
+            return '';
+        const mods = [...combo.matchAll(/<([A-Za-z]+)>/g)].map(m => m[1]);
+        return [...mods, key].map(name => name[0].toUpperCase() + name.slice(1).toLowerCase()).join('+');
     }
 }

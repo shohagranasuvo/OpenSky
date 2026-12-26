@@ -26,7 +26,7 @@ EXTENSION = "opensky-activity@opensky.local"
 SCHEMA = "org.gnome.shell.extensions.opensky-activity"
 SHORTCUTS = (("hold-to-talk", "Hold to talk"), ("voice-input", "Start voice input"),
              ("toggle-mic", "Microphone on or off"), ("toggle-panel", "Open or close the panel"),
-             ("toggle-overlay", "Show or hide the overlay"), ("stop-task", "Stop OpenSky"))
+             ("toggle-overlay", "Show or hide the assistant"), ("stop-task", "Stop OpenSky"))
 VENDOR_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google Gemini",
                 "openrouter": "OpenRouter", "deepseek": "DeepSeek"}
 
@@ -50,6 +50,39 @@ def column(spacing=10):
     return Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
 
 
+class Page(Gtk.Box):
+    """A settings page. A heading starts a section: its explanation stays under the heading and
+    its controls go into one card."""
+    def __init__(self, title):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=4, margin_bottom=28,
+                         margin_start=20, margin_end=28)
+        self.add_css_class("page")
+        super().append(text(title, "title-2"))
+        self.title, self.card, self.fresh = title, None, False
+
+    def append(self, widget):
+        if isinstance(widget, Gtk.Label):         # an empty message takes no room
+            widget.set_visible(bool(widget.get_text()))
+            widget.connect("notify::label", lambda own, _p: own.set_visible(bool(own.get_text())))
+        if widget.has_css_class("heading"):
+            if widget.get_text() != self.title:   # the page's name is already above
+                widget.set_margin_top(16)
+                super().append(widget)
+            self.card, self.fresh = None, True
+        elif self.fresh and isinstance(widget, Gtk.Label) and not widget.get_selectable() and widget.get_text()[:1] != "•":
+            widget.add_css_class("about")
+            super().append(widget)
+            self.fresh = False
+        else:
+            self.fresh = False
+            if self.card is None:
+                self.card = column(12)
+                self.card.add_css_class("card")
+                self.card.set_margin_top(4)
+                super().append(self.card)
+            self.card.append(widget)
+
+
 def later(function, *args):
     GLib.idle_add(lambda: (function(*args), False)[1])
 
@@ -68,7 +101,7 @@ def overlay_state():
     ours, installed = Path(__file__).with_name("overlay") / "gnome" / EXTENSION, overlay_folder()
     if not (installed / "extension.js").is_file():
         return "missing"
-    for name in ("extension.js", "stylesheet.css"):
+    for name in ("extension.js", "orb.js", "stylesheet.css", "opensky.svg"):
         try:
             if (ours / name).read_bytes() != (installed / name).read_bytes():
                 return "old"
@@ -330,50 +363,64 @@ class PlannerPicker:
 # ---------------------------------------------------------------- settings window
 
 class Settings:
-    PAGES = (("models", "Models"), ("voice", "Voice"), ("shortcuts", "Shortcuts"),
-             ("notes", "App notes"), ("history", "History"), ("agents", "AI apps"),
-             ("privacy", "Privacy"), ("brain", "Planner"))
+    PAGES = (("models", "Models", "applications-science-symbolic"),
+             ("voice", "Voice", "audio-input-microphone-symbolic"),
+             ("shortcuts", "Shortcuts", "input-keyboard-symbolic"),
+             ("notes", "App notes", "document-edit-symbolic"), ("history", "History", "document-open-recent-symbolic"),
+             ("agents", "AI apps", "application-x-addon-symbolic"),
+             ("privacy", "Privacy", "preferences-system-privacy-symbolic"),
+             ("brain", "Planner", "computer-symbolic"))
 
     def __init__(self, panel, page="models"):
         self.panel = panel
         self.window = Gtk.Window(title="OpenSky settings", transient_for=panel.window,
-                                 default_width=760, default_height=600)
+                                 default_width=820, default_height=660)
         self.window.add_css_class("sky")
         self.hosted = []
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, hexpand=True, vexpand=True)
-        sidebar = Gtk.StackSidebar(stack=self.stack)
-        sidebar.set_size_request(170, -1)
+        bar = Gtk.HeaderBar()
+        self.window.set_titlebar(bar)
+        self.pages = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE, width_request=196)
+        self.pages.add_css_class("pages")
         body = Gtk.Box()
-        body.append(sidebar)
-        body.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+        body.append(self.pages)
         body.append(self.stack)
         self.window.set_child(body)
         builders = {"models": self.models, "voice": self.voice, "shortcuts": self.shortcuts,
                     "notes": self.notes, "history": self.history, "agents": self.agents, "privacy": self.privacy, "brain": self.brain}
-        for name, title in self.PAGES:
-            content = column(12)
-            for side in ("top", "bottom", "start", "end"):
-                getattr(content, f"set_margin_{side}")(22)
+        for name, title, symbol in self.PAGES:
+            content = Page(title)
             builders[name](content)
-            scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
+            scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
             scroll.set_child(content)
             self.stack.add_titled(scroll, name, title)
-        self.stack.set_visible_child_name(page)
+            row = Gtk.Box(spacing=11)
+            row.append(Gtk.Image.new_from_icon_name(symbol))
+            row.append(text(title, wrap=False))
+            item = Gtk.ListBoxRow(child=row)
+            item.page = name
+            self.pages.append(item)
+        self.pages.connect("row-selected", lambda _list, row: row and self.stack.set_visible_child_name(row.page))
+        self.select(page)
         self.timer = GLib.timeout_add_seconds(1, self.refresh_brain)
         self.window.connect("close-request", self.closed)
         self.refresh_brain()
 
     def present(self, page=None):
         if page:
-            self.stack.set_visible_child_name(page)
+            self.select(page)
         self.window.present()
+
+    def select(self, page):
+        index = [name for name, *_ in self.PAGES].index(page)
+        self.pages.select_row(self.pages.get_row_at_index(index))
 
     def closed(self, *_):
         if self.timer:
             GLib.source_remove(self.timer)
             self.timer = 0
-        for box, widget in self.hosted:   # the panel keeps its pickers for next time
-            box.remove(widget)
+        for _page, widget in self.hosted:   # the panel keeps its pickers for next time
+            widget.get_parent().remove(widget)
         self.hosted = []
         if getattr(self.panel, "settings_window", None) is self:
             self.panel.settings_window = None
@@ -526,9 +573,9 @@ class Settings:
         page.append(text("Shortcuts", "heading"))
         settings = overlay_settings()
         if settings is None:
-            page.append(text("Install the activity overlay (overlay/install-extension.sh) to use these shortcuts."))
+            page.append(text("Install the floating assistant (overlay/install-extension.sh) to use these shortcuts."))
             return
-        page.append(text("Global shortcuts handled by the activity overlay. Type a shortcut such as "
+        page.append(text("These work in every app while the floating assistant is installed. Type a shortcut such as "
                          "<Super><Alt>space and press Enter."))
         grid = Gtk.Grid(column_spacing=10, row_spacing=8)
         self.shortcut_info = text("")
@@ -804,7 +851,7 @@ class Settings:
         page.append(text("The planner sees only that app's windows: everything else, including windows "
                          "on top of it, is blacked out before a frame leaves this computer. Clicks land "
                          "only inside it, keys go to it only while it is in front, and no other app or "
-                         "folder is opened. Needs the activity overlay (it knows where windows are)."))
+                         "folder is opened. Needs the floating assistant (it knows where windows are)."))
         page.append(text("What leaves this computer", "heading"))
         for line in (
                 "• Fast Drive and Guide: changed frames of the screen you shared, your request and the "
@@ -940,8 +987,9 @@ class Onboarding:
     def __init__(self, panel):
         self.panel = panel
         self.window = Gtk.Window(title="Set up OpenSky", transient_for=panel.window, modal=True,
-                                 default_width=560, default_height=560)
+                                 default_width=580, default_height=600)
         self.window.add_css_class("sky")
+        self.window.set_titlebar(Gtk.HeaderBar())
         outer = column(14)
         for side in ("top", "bottom", "start", "end"):
             getattr(outer, f"set_margin_{side}")(24)
@@ -1034,7 +1082,7 @@ class Onboarding:
         page.append(text("When your first task starts, Ubuntu asks which screen OpenSky may see and "
                          "control. Choose your screen and allow remote control. Ubuntu can remember the "
                          "choice, so it asks again only when you forget it."))
-        page.append(text("While OpenSky works, an orange pointer shows where it acts. Move the mouse or "
+        page.append(text("While OpenSky works, a violet pointer shows where it acts. Move the mouse or "
                          "type to take over: it pauses. Ctrl+Alt+X or Quit in the top bar stops "
                          "everything."))
         self.screen_info = text("", "dim-label")

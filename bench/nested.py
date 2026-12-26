@@ -6,6 +6,7 @@ keyboard or pointer. Mutter's own RemoteDesktop API replaces the portal dialog.
 """
 from contextlib import suppress
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,17 +45,24 @@ def isolated_env(home):
 
 
 class Shell:
-    def __init__(self, log, extensions=()):
+    def __init__(self, log, extensions=(), settings=None, x11=False):
         require_private_bus()
         self.log = open(log, "w")
         self.home = tempfile.mkdtemp(prefix="opensky-bench-home-")
         env = isolated_env(self.home)
+        self.keyfile = None
+        if settings is not None:  # settings a test can read and change while the shell runs
+            self.keyfile = Path(self.home) / "config/glib-2.0/settings/keyfile"
+            self.keyfile.parent.mkdir(parents=True)
+            env["GSETTINGS_BACKEND"] = "keyfile"
+            for (group, key), value in settings.items():
+                self.setting(group, key, value)
         for source in extensions:  # installed only into this throwaway home
             shutil.copytree(source, Path(self.home) / "data/gnome-shell/extensions" / Path(source).name)
         env.pop("WAYLAND_DISPLAY", None)
         env.pop("DISPLAY", None)
         self.proc = subprocess.Popen(
-            ["gnome-shell", "--headless", "--wayland", "--no-x11",
+            ["gnome-shell", "--headless", "--wayland", *([] if x11 else ["--no-x11"]),
              "--virtual-monitor", "%dx%d" % SIZE, "--wayland-display", DISPLAY],
             stdout=self.log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
         bus = portal.session_bus()
@@ -68,18 +76,52 @@ class Shell:
             time.sleep(.3)
         raise RuntimeError("Headless GNOME Shell did not start.")
 
+    def setting(self, group, key, value=None):
+        """Read one of the nested desktop's settings, or change it (GVariant text)."""
+        file = GLib.KeyFile.new()
+        with suppress(GLib.Error):
+            file.load_from_file(str(self.keyfile), GLib.KeyFileFlags.NONE)
+        if value is None:
+            with suppress(GLib.Error):
+                return file.get_value(group, key)
+            return None
+        file.set_value(group, key, value)
+        self.keyfile.write_text(file.to_data()[0])
+        return value
+
     def app_env(self):
         env = dict(isolated_env(self.home), WAYLAND_DISPLAY=DISPLAY, GDK_BACKEND="wayland")
+        if self.keyfile:
+            env["GSETTINGS_BACKEND"] = "keyfile"
         env.pop("DISPLAY", None)
+        return env
+
+    def x11_env(self):
+        """For an app that runs through this desktop's own Xwayland (needs x11=True)."""
+        found = re.search(r"X11 display (:\d+)", Path(self.log.name).read_text(errors="replace"))
+        if not found:
+            raise RuntimeError("The nested desktop has no X11 display.")
+        env = dict(self.app_env(), DISPLAY=found[1], GDK_BACKEND="x11")
+        env.pop("WAYLAND_DISPLAY", None)
+        # Mutter starts Xwayland on the first connection and passes it its own cookie file.
+        started = Path(f"/proc/{self.proc.pid}").stat().st_mtime
+        files = [f for f in Path(os.environ["XDG_RUNTIME_DIR"]).glob(".mutter-Xwaylandauth.*")
+                 if f.stat().st_mtime >= started]
+        if len(files) != 1:
+            raise RuntimeError("Could not tell which Xwayland cookie belongs to the nested desktop.")
+        env["XAUTHORITY"] = str(files[0])
         return env
 
     def enable_extension(self, uuid):
         bus = portal.session_bus()
         ok, = bus.call_sync("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell.Extensions",
                             "EnableExtension", GLib.Variant("(s)", (uuid,)), None, 0, 5000, None).unpack()
-        time.sleep(1)
-        info, = bus.call_sync("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell.Extensions",
-                              "GetExtensionInfo", GLib.Variant("(s)", (uuid,)), None, 0, 5000, None).unpack()
+        for _ in range(8):                       # a slow start knows the extension a little later
+            time.sleep(1)
+            info, = bus.call_sync("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell.Extensions",
+                                  "GetExtensionInfo", GLib.Variant("(s)", (uuid,)), None, 0, 5000, None).unpack()
+            if info.get("state") in (1, 3):      # enabled, or failed
+                break
         return ok, info
 
     def reset(self):

@@ -3,21 +3,16 @@
   <schema id="org.gnome.shell.extensions.opensky-activity" path="/org/gnome/shell/extensions/opensky-activity/">
     <key name="visible" type="b">
       <default>true</default>
-      <summary>Show the overlay</summary>
+      <summary>Show the floating assistant while OpenSky runs</summary>
     </key>
-    <key name="monitor" type="s">
-      <choices><choice value="primary"/><choice value="pointer"/><choice value="focused"/></choices>
-      <default>"primary"</default>
-      <summary>Monitor that shows the overlay</summary>
-      <description>primary, the monitor with the pointer, or the monitor of the focused window.</description>
-    </key>
-    <key name="hide-when-closed" type="b">
-      <default>true</default>
-      <summary>Hide the overlay a few seconds after OpenSky closes</summary>
+    <key name="orb-position" type="(idd)">
+      <default>(-1, 1.0, 0.72)</default>
+      <summary>Where the floating assistant sits</summary>
+      <description>Monitor number (-1 for the primary one), then the share of the free width and height.</description>
     </key>
     <key name="toggle-overlay" type="as">
       <default><![CDATA[['<Super><Alt>o']]]></default>
-      <summary>Show or hide the overlay</summary>
+      <summary>Show or hide the floating assistant</summary>
     </key>
     <key name="voice-input" type="as">
       <default><![CDATA[['<Super><Alt>v']]]></default>
@@ -29,7 +24,7 @@
     </key>
     <key name="toggle-panel" type="as">
       <default><![CDATA[['<Super><Alt>e']]]></default>
-      <summary>Expand or collapse the activity panel</summary>
+      <summary>Open or close the assistant's panel</summary>
     </key>
     <key name="hold-to-talk" type="as">
       <default><![CDATA[['<Super><Alt>space']]]></default>

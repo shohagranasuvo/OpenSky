@@ -303,6 +303,7 @@ class Brain:
         self.lock = threading.Lock()
         self.proc = self.url = self.token = self.signature = None
         self.log = None
+        self.leaving = False
         self.keys = None              # read once; forget_keys() after the user edits them
         self.started = 0.0            # wall-clock start, for diagnostics
 
@@ -343,6 +344,8 @@ class Brain:
             if self.proc and self.proc.poll() is None and self.signature == signature:
                 return self.url, self.token
             self._stop()
+            if self.leaving:
+                raise InterruptedError("OpenSky is closing.")
             if not self.available():
                 raise RuntimeError("Fast Drive needs the Freefall engine. Run ./install-engine.sh in the OpenSky folder.")
             with socket.socket() as sock:
@@ -382,7 +385,7 @@ class Brain:
                     lines = status.strip().splitlines()
                     self._stop()
                     raise RuntimeError("The planner did not start: " + (lines[-1][:200] if lines else "no output"))
-                if cancel is not None and cancel.wait(.05):
+                if self.leaving or (cancel is not None and cancel.wait(.05)):
                     self._stop()
                     raise InterruptedError("Cancelled.")
                 if cancel is None:
@@ -432,9 +435,12 @@ class Brain:
             self.log = None
         self.url = self.token = self.signature = None
 
-    def close(self):
+    def close(self, final=False):
+        """`final`: OpenSky is quitting, so nothing may start a planner again."""
+        self.leaving = True           # a planner still starting must not hold up Quit
         with self.lock:
             self._stop()
+            self.leaving = final
 
 
 BRAIN = Brain()

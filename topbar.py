@@ -118,7 +118,7 @@ def describe(status, live=False, waiting=0, sharing=False, activity="", elapsed=
 
 
 class TopBar:
-    def __init__(self, show, stop, cancel, quit_all=None):
+    def __init__(self, show, stop, cancel, quit_all=None, settings=None):
         self.child = None
         self.last = None
         self.display = None
@@ -130,14 +130,18 @@ class TopBar:
         except OSError:
             return
 
+        child = self.child
+
         def receive():
-            for event in self.child.stdout:
+            for event in child.stdout:
                 if event.strip() == "ready":
                     self.ready = True
                 elif event.strip() == "offline":
                     self.ready = False
                 elif event.strip() == "show":
                     GLib.idle_add(show)
+                elif event.strip() == "settings" and settings:
+                    GLib.idle_add(settings)
                 elif event.strip() == "cancel":
                     GLib.idle_add(cancel)
                 elif event.strip() == "stop":
@@ -145,7 +149,7 @@ class TopBar:
                 elif event.strip() == "quit" and quit_all:
                     GLib.idle_add(quit_all)
             self.ready = False
-            self.child.wait()
+            child.wait()
         threading.Thread(target=receive, daemon=True, name="opensky-indicator").start()
 
     def update(self, label, *, models=("", ""), **state):
@@ -160,11 +164,17 @@ class TopBar:
             pass
 
     def close(self):
-        if self.child:
+        """Take the tray icon away now. The process ends itself when its input closes."""
+        child, self.child, self.ready = self.child, None, False
+        if child:
             try:
-                self.child.stdin.close()
+                child.stdin.close()
             except OSError:
                 pass
+            try:
+                child.wait(1)
+            except subprocess.TimeoutExpired:
+                child.terminate()
 
 
 def report(event, quit):
@@ -199,15 +209,15 @@ def run():
         row.set_sensitive(False)
         menu.append(row)
     menu.append(Gtk.SeparatorMenuItem())
-    for name, event in (("Show OpenSky", "show"), ("Cancel current voice task", "cancel"),
-                        ("Stop task, mic and sharing", "stop")):
-        row = Gtk.MenuItem(label=name)
-        row.connect("activate", lambda _, code=event: send(code))
-        menu.append(row)
-    menu.append(Gtk.SeparatorMenuItem())
-    quit_row = Gtk.MenuItem(label="Quit OpenSky (turn everything off)")
-    quit_row.connect("activate", lambda _: send("quit"))
-    menu.append(quit_row)
+    rows = {}
+    for name, event in (("Open OpenSky", "show"), ("Settings", "settings"), ("Cancel current voice task", "cancel"),
+                        ("Stop task, mic and sharing", "stop"), (None, None), ("Quit OpenSky", "quit")):
+        if name is None:
+            menu.append(Gtk.SeparatorMenuItem())
+            continue
+        rows[event] = Gtk.MenuItem(label=name)
+        rows[event].connect("activate", lambda _, code=event: send(code))
+        menu.append(rows[event])
     menu.show_all()
     item.set_menu(menu)
     item.set_status(A.IndicatorStatus.ACTIVE)
@@ -216,7 +226,10 @@ def run():
     def render(title, detail, speech, planner):
         speech_info.set_label(speech)
         planner_info.set_label(planner)
-        item.set_label(title, "")
+        idle = title == describe("")[0]
+        item.set_label("" if idle else title, "")   # idle: just the icon
+        for event in ("cancel", "stop"):
+            rows[event].set_visible(not idle)
         headline.set_label(title)
         explanation.set_label(detail)
         return False
