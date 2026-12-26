@@ -1,4 +1,25 @@
-# OpenSky
+<p align="center"><img src="icons/org.opensky.Voice.svg" width="112" alt=""></p>
+<h1 align="center">OpenSky</h1>
+<p align="center">A desktop assistant for Ubuntu. Say or type a task and watch it being done.</p>
+
+## Install
+
+1. Download **OpenSky-1.0.0-installer.sh** from [Releases](https://github.com/shohagranasuvo/OpenSky/releases/latest).
+2. Open a terminal in your Downloads folder and run:
+
+```bash
+bash OpenSky-1.0.0-installer.sh
+```
+
+3. Press **Super**, type **OpenSky** and press **Enter**.
+
+For Ubuntu 26.04 with GNOME. The installer asks before it needs your password, and downloads about 265 MB. A newer installer updates OpenSky in place. [More about installing](SETUP.md)
+
+## Use it from Claude, Codex, VS Code and other AI apps
+
+Open **Settings > AI apps** and press **Connect** beside the app, or run `OpenSky --connect` in a terminal. Restart that app, then ask it: *Use opensky to open the text editor and type Meeting at 10.* [More about MCP](docs/mcp.md)
+
+## What it is
 
 Type or speak a task in a native GTK 4 window on Ubuntu. Use **Drive** for direct control, **Guide** for advice, **Dry Run** to preview steps, or **Background** to work in one supported app. **Offline demo** lets you try the interface without sharing your screen.
 
@@ -229,3 +250,7 @@ OpenSky adds a GTK frontend, direct Ubuntu control and local voice workflows aro
 The Linux integration is experimental. The macOS companion overlay, spoken replies, full-duplex live conversation and system-wide push-to-talk are not included. The Linux modes require a compatible app and a working accessibility or portal backend.
 
 OpenSky is an independent project. It requires an active Ubuntu desktop. Other distributions, X11 and unattended use are untested.
+
+## Licence
+
+[MIT](LICENSE). The optional Fast Drive engine, [Freefall](https://github.com/walidboulanouar/freefall), is a separate MIT-licensed project that the installer downloads. Speech models are downloaded from their own projects under their own licences.

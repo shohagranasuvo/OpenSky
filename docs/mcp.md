@@ -11,15 +11,23 @@ There are two MCP servers. Most people want the first.
 
 ## Give OpenSky a task (`--mcp-app`)
 
-1. In OpenSky, open **Settings → AI apps** and turn on the switch. It is off by default.
-2. Run the line for your app once, then restart that app:
+Open **Settings > AI apps** and press **Connect** beside the app, or use a terminal:
 
 ```bash
-claude mcp add --scope user opensky -- "$HOME/.local/bin/OpenSky" --mcp-app
-codex mcp add opensky -- "$HOME/.local/bin/OpenSky" --mcp-app
+OpenSky --connect              # choose from the AI apps on this computer
+OpenSky --connect claude vscode
+OpenSky --disconnect claude
 ```
 
-3. Ask, for example: *Use opensky to open the text editor and type Meeting at 10.*
+It knows `claude` (Claude Code), `codex`, `claude-desktop`, `vscode`, `cursor`, `gemini` and `opencode`. Connecting also turns on the switch that lets AI apps use OpenSky; it is off until then. A settings file that OpenSky changes is first copied to `<name>.before-opensky`.
+
+Restart the app, then ask, for example: *Use opensky to open the text editor and type Meeting at 10.*
+
+For any other app that speaks MCP, add this with your own user name:
+
+```json
+{"mcpServers": {"opensky": {"command": "/home/YOU/.local/bin/OpenSky", "args": ["--mcp-app"]}}}
+```
 
 | Tool | What it does |
 |---|---|
@@ -33,7 +41,7 @@ codex mcp add opensky -- "$HOME/.local/bin/OpenSky" --mcp-app
 - One task at a time. An app cannot see or stop a task you started yourself; it only learns that OpenSky is busy.
 - Moving the mouse pauses the task and **Ctrl+Alt+X** stops it. Cancelling the request in the AI app stops it too.
 - There is no network port. Requests go over your own session bus, and OpenSky answers only its own MCP server.
-- To disconnect: turn the switch off, or run `claude mcp remove opensky` or `codex mcp remove opensky`.
+- To disconnect: press **Disconnect**, or turn the switch off to stop all of them.
 
 Test it without your desktop: `bench/isolated.sh -u bench/mcp_e2e.py` (add `--stand-in` to run without AI).
 

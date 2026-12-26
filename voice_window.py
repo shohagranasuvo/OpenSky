@@ -169,7 +169,7 @@ class Panel:
         self.window = Gtk.ApplicationWindow(application=app, title="OpenSky")
         # However the last window goes, Settings left open must not keep OpenSky alive.
         self.window.connect("destroy", lambda *_: app.quit())
-        self.window.set_icon_name("opensky")
+        self.window.set_icon_name("org.opensky.Voice")
         self.window.set_default_size(440, 700)
         self.window.connect("close-request", self.close_window)
         self.window.connect("notify::is-active", self.track_focus)
@@ -210,7 +210,7 @@ class Panel:
         # ---- title bar
         header = Gtk.Box(spacing=4)
         header.add_css_class("bar")
-        logo = Gtk.Image.new_from_file(str(ROOT / "opensky.svg"))
+        logo = Gtk.Image.new_from_file(str(ROOT / "icons/org.opensky.Voice.svg"))
         logo.set_pixel_size(24)
         logo.set_margin_end(5)
         header.append(logo)
@@ -319,7 +319,7 @@ class Panel:
         reply = Gtk.Box(orientation=vertical, spacing=10)
         reply.add_css_class("card")
         head = Gtk.Box(spacing=8)
-        mark = Gtk.Image.new_from_file(str(ROOT / "opensky.svg"))
+        mark = Gtk.Image.new_from_file(str(ROOT / "icons/org.opensky.Voice.svg"))
         mark.set_pixel_size(18)
         head.append(mark)
         self.speaker = label("OpenSky", "label")

@@ -1,60 +1,51 @@
 # Set up OpenSky on Ubuntu
 
-These steps target **Ubuntu 26.04 LTS with GNOME, Wayland and Python 3.14**. Use Terminal inside your desktop session. Run the installer as your own user.
+These steps target **Ubuntu 26.04 LTS with GNOME, Wayland and Python 3.14**. Work as your own user, without `sudo`.
 
-## 1. Install the system packages
+## Install
 
-```bash
-sudo apt update
-sudo apt install git curl pulseaudio-utils python3-venv python3-gi python3-pil \
-  gir1.2-gtk-4.0 gir1.2-ayatanaappindicator3-0.1 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
-  gstreamer1.0-x gstreamer1.0-pipewire xdg-desktop-portal-gnome \
-  libglib2.0-bin dbus-daemon libnotify-bin tesseract-ocr \
-  tesseract-ocr-eng fonts-dejavu-core
-```
-
-On KDE Plasma, Hyprland, Sway, XFCE and other desktops without GNOME Shell, add what the floating assistant draws with:
+Download the installer from [Releases](https://github.com/shohagranasuvo/OpenSky/releases/latest) and run it:
 
 ```bash
-sudo apt install python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1
+bash OpenSky-1.0.0-installer.sh
 ```
 
-## 2. Connect Codex for text and AI tasks
+To check the download first, put `SHA256SUMS` from the same page beside it and run `sha256sum -c SHA256SUMS`.
 
-Install the [Codex CLI](https://developers.openai.com/codex/cli/) and sign in. Check the account from the same user account that will run OpenSky.
+| Step | What happens |
+| --- | --- |
+| 1. System packages | Lists what is missing and asks before `sudo apt install`. |
+| 2. Python parts | Goes into OpenSky's own folder. |
+| 3. Speech recognition | About 190 MB, checked by SHA-256. Runs on your computer. |
+| 4. Fast Drive engine | 74 MB, checked by SHA-256. Skip it with `--no-engine`. |
+| 5. Taking over | OpenSky stops when you touch the mouse or keyboard, so it must see that they are used. If your account may not read input devices, the installer asks to add it to the `input` group. **That is a sensitive permission:** every program you run could then notice key presses. Without it OpenSky cannot control the desktop. |
+| 6. App | Launcher, icon, **Ctrl+Alt+X** to stop, and the floating assistant. |
 
-```bash
-codex --version
-codex login
-codex login status
-```
+`--yes` answers yes to all questions. Log out and in once after the first installation.
 
-The background runner was tested with Codex CLI 0.180.0. Built-in voice commands work without Codex.
+Everything is in `~/.local/share/OpenSky`. A newer installer updates it and keeps the downloads, your settings and keys.
 
-## 3. Download and install
+## Choose the AI
+
+OpenSky asks on its first start. You need one of these for AI tasks; opening apps and sites, scrolling and shortcuts work without:
+
+- a ChatGPT plan, through the [Codex CLI](https://developers.openai.com/codex/cli/)
+- an API key from Anthropic, OpenAI, Google Gemini, OpenRouter or DeepSeek
+- your own server, or a model on this computer
+
+Change it any time under **Settings > AI connection**.
+
+## Install from Git
+
+For development. Keep the folder in place.
 
 ```bash
 git clone https://github.com/shohagranasuvo/OpenSky.git
 cd OpenSky
-./install.sh
+./install.sh          # --test also runs the test suites
 ```
 
-Keep this folder in place. The installer creates a virtual environment, downloads approximately 183 MiB of speech models, checks their hashes, runs tests and registers the launcher and **Ctrl+Alt+X** shortcut. It checks input device access without changing device permissions.
-
-The takeover guard needs read access to the physical input devices detected on your machine. It polls for activity without reading keys or pointer coordinates. That permission is sensitive because other programs with the same access could read keystrokes. If the check fails, ask your administrator about device access before continuing.
-
-## 4. Open the app
-
-Press **Super**, search for **OpenSky** and launch it. You can also run these commands in the project folder.
-
-```bash
-./OpenSky --check
-./OpenSky
-```
-
-![OpenSky home](docs/images/home.png)
-
-Type directly, choose **Connect desktop** to set up screen access, or click **Set up voice** for voice permissions. Follow the [first task walkthrough](README.md#first-task).
+Run `./OpenSky --check` to check the setup without opening a screen session. `./release.sh` builds the installer from the last commit into `dist/`.
 
 ## Extra modes
 
@@ -171,16 +162,12 @@ bench/isolated.sh bench/overlay_e2e.py               # the real app with real Co
 
 ## Remove OpenSky
 
-Use **Forget permissions** before closing the app. Check that the launchers below belong to this checkout. From the project folder, remove the shortcut only if no other integration uses it.
+To delete keys and history too, first use **Settings > Privacy**. Then run:
 
 ```bash
-.venv/bin/python -I interrupt.py remove
-rm -f "$HOME/.local/bin/OpenSky" "$HOME/.local/bin/opensky" "$HOME/.local/bin/freeSky"
-rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/opensky.desktop"
-rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/opensky.svg"
-overlay/install-extension.sh remove
+~/.local/share/OpenSky/uninstall.sh
 ```
 
-If you manually registered the optional MCP server, remove your registration with `codex mcp remove ubuntu_desktop`. The checkout and downloaded models remain in your project folder.
+It disconnects AI apps, removes the launcher, icon, commands, shortcut and floating assistant, and names the folders you can delete. From a Git checkout, run `./uninstall.sh` there.
 
 The optional runtime lives in `${XDG_DATA_HOME:-$HOME/.local/share}/opensky-engines/freefall-v0.3.1`. Remove that version directory if no other checkout uses it. The additional speech model is `models/ggml-base.bin` inside the checkout.

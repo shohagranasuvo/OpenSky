@@ -19,3 +19,5 @@ ocr/
 !/docs/images/*.png
 
 bench/results/
+
+/dist/

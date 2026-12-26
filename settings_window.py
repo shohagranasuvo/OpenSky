@@ -4,7 +4,6 @@ The AI connection page lives in connection_page.py: it asks Codex about the acco
 vendor about its own key. Nothing else here uses the network.
 """
 import json
-import shlex
 import shutil
 import subprocess
 import threading
@@ -18,10 +17,11 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
+import connect_apps  # noqa: E402
 import connection_page  # noqa: E402
 import fastdrive  # noqa: E402
 import speech_out  # noqa: E402
-from connections import NAMES, Keys, SignIn  # noqa: E402
+from connections import NAMES, Check, Keys, SignIn  # noqa: E402
 
 EXTENSION = "opensky-activity@opensky.local"
 SCHEMA = "org.gnome.shell.extensions.opensky-activity"
@@ -282,7 +282,13 @@ class Settings:
         self.pages = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE, width_request=196)
         self.pages.add_css_class("pages")
         body = Gtk.Box()
-        body.append(self.pages)
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.pages.set_vexpand(True)
+        side.append(self.pages)
+        about = text("OpenSky " + Path(__file__).with_name("VERSION").read_text().strip(), "caption")
+        about.add_css_class("version")
+        side.append(about)
+        body.append(side)
         body.append(self.stack)
         self.window.set_child(body)
         builders = {"models": self.models, "voice": self.voice, "shortcuts": self.shortcuts,
@@ -639,22 +645,75 @@ class Settings:
                          "before a step. They can stop their own task, never yours. Move the mouse to pause, or "
                          "press Ctrl+Alt+X to stop."))
         page.append(text("Connect an app", "heading"))
-        page.append(text("Copy the line for your app and run it once in a terminal, then restart that app."))
-        launcher = str(Path(__file__).resolve().with_name("OpenSky"))
-        self.agents_info = text("")
-        for name, words in (("Claude Code", f"claude mcp add --scope user opensky -- {shlex.quote(launcher)} --mcp-app"),
-                            ("Codex", f"codex mcp add opensky -- {shlex.quote(launcher)} --mcp-app"),
-                            ("Other apps", json.dumps({"mcpServers": {"opensky": {
-                                "command": launcher, "args": ["--mcp-app"]}}}))):
-            page.append(text(name))
-            line = Gtk.Box(spacing=8)
-            shown = text(words, selectable=True)
-            shown.set_hexpand(True)
-            line.append(shown)
-            line.append(action("Copy", lambda words=words, name=name: (
-                self.window.get_clipboard().set(words), self.agents_info.set_text(f"Copied for {name}."))))
-            page.append(line)
+        self.agents_info = text("One click adds OpenSky to the app. Restart that app afterwards, then ask it, for "
+                                "example: “Use opensky to open the text editor and type Meeting at 10.”")
         page.append(self.agents_info)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        found = [app for app in connect_apps.APPS if app.present()]
+        for app in found:
+            card.append(self.agent_row(app, allow))
+        if found:
+            page.append(card)
+        else:
+            page.append(text("No AI app found on this computer. Install Claude Code, Codex, VS Code, Cursor, Gemini CLI "
+                             "or OpenCode, then open this page again."))
+        page.append(text("Another app", "heading"))
+        words = json.dumps(connect_apps.OTHER)
+        page.append(text("Any app that speaks MCP. Add this to its MCP settings:"))
+        line = Gtk.Box(spacing=8)
+        shown = text(words, selectable=True)
+        shown.set_hexpand(True)
+        line.append(shown)
+        line.append(action("Copy", lambda: (self.window.get_clipboard().set(words), self.agents_info.set_text("Copied."))))
+        page.append(line)
+
+    def agent_row(self, app, allow):
+        line = Gtk.Box(spacing=12)
+        line.add_css_class("vendor")
+        line.add_css_class("agent")
+        line.append(connection_page.tile(app.title[:1]))
+        title = text(app.title, "label", wrap=False)
+        title.set_hexpand(True)
+        state = connection_page.Chip()
+        press = action("Connect", lambda: change())
+        line.append(title)
+        line.append(state)
+        line.append(press)
+
+        def show():
+            on = app.connected()
+            state.show_check(Check("ok", "Connected") if on else Check("none", "Not connected"))
+            press.set_label("Disconnect" if on else "Connect")
+            press.set_sensitive(True)
+            return on
+
+        def change():
+            leaving = app.connected()
+            press.set_sensitive(False)
+
+            def done(error):
+                on = show()
+                if error:
+                    self.agents_info.set_text(f"{app.title}: {error}")
+                elif on:
+                    allow.set_active(True)
+                    self.agents_info.set_text(f"{app.title} is connected. Restart it, then ask it to use opensky.")
+                else:
+                    self.agents_info.set_text(f"{app.title} is disconnected.")
+                return False
+
+            def work():
+                error = ""
+                try:
+                    app.disconnect() if leaving else app.connect()
+                except connect_apps.ConnectError as problem:
+                    error = str(problem)
+                except Exception as problem:
+                    error = f"Something went wrong ({type(problem).__name__}). Nothing else was changed."
+                GLib.idle_add(done, error)
+            threading.Thread(target=work, daemon=True, name="opensky-connect").start()
+        show()
+        return line
 
     # ---- Privacy -----------------------------------------------------------------------
     def privacy(self, page):

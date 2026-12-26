@@ -270,3 +270,12 @@ Based on the last 50 saved tasks and 390 logged planner steps.
 - A mouse had to move only 25 counts to pause a task. It is now 80, measured as distance, not trembling.
 - A unit test saved its task in the user's own history. Planner logs grew without limit: now 100 are kept.
 - Known: the planner's parser refuses `scroll X Y DY`, about 1 step in 100. It retries by itself.
+
+## Release 1.0.0 (26 Dec 2026)
+
+- One installer file holds the app (`release.sh`, `installer-head.sh`); `install.sh` does the rest in six steps and no
+  longer runs the test suites on a user's computer.
+- `connect_apps.py` connects seven AI apps with one click or `OpenSky --connect`.
+- The dock showed a grey icon because the launcher did not name the window (`StartupWMClass`), and an old
+  icon index hid ours. New icon in `icons/`.
+- MIT licence.

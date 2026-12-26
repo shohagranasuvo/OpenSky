@@ -133,6 +133,8 @@ window.sky.csd { border-radius: 16px; }
 .sky button.vendor-head { background: none; border-color: transparent; border-radius: 12px; padding: 9px 8px; font-weight: 400; }
 .sky button.vendor-head:hover { background: @os_hover; }
 .sky .vendor.in-use label.tile { background: @os_accent; color: @os_on_accent; }
+.sky .agent { padding: 9px 4px; }
+.sky .version { padding: 10px 24px 14px; }
 .sky .vendor-body { padding: 4px 8px 14px 54px; }
 .sky button.way { background: @os_base; padding: 10px 14px; font-weight: 400; }
 .sky button.way:hover { border-color: @os_accent; }
