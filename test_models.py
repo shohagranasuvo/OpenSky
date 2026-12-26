@@ -59,6 +59,18 @@ class Catalog(unittest.TestCase):
             self.assertTrue(speech_models.HALLUCINATION.match(text), text)
         self.assertFalse(speech_models.HALLUCINATION.match("Thank you, now open Files"))
 
+    def test_subtitle_lines_heard_in_noise_are_dropped(self):
+        for text in ("Go to www.beadaholique.com to purchase beading supplies and to get started!", "Go to www.com.com",
+                     "Click the link in the description.", "Subscribe to our channel for more videos.",
+                     "Please subscribe to my channel and hit the bell", "The End", "The", "Beep.", "...and",
+                     "Click, click, click, click, click, click",
+                     "Beep Beep", "Pfft!", "ahhhhh", "S", "The sound of the sound of the sound of the sound of the sound of the sound."):
+            self.assertTrue(speech_models.invented(text), text)
+        for text in ("Go to www.github.com", "Go to YouTube.com.", "Click the link", "Click the first link in the page",
+                     "Click the subscribe button", "Continue", "Go to the website of Daraz", "Scroll to the end",
+                     "Open the description", "Scroll down, scroll down", "Open YouTube and subscribe to Veritasium"):
+            self.assertFalse(speech_models.invented(text), text)
+
 
 class LocalRouting(unittest.IsolatedAsyncioTestCase):
     def fake(self, heard, language="en"):

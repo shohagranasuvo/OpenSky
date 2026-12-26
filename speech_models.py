@@ -141,6 +141,22 @@ HALLUCINATION = re.compile(
     r"\[[^\]]*\]|\([^)]*\)|♪+|music|subtitles? by .*|please subscribe.*|ধন্যবাদ)\W*$", re.I)
 
 
+# Lines from video subtitles that Whisper learned by heart and "hears" in noise or unclear speech, often
+# with 90% confidence. Dropped whatever the confidence: the first one opened a shop nobody had asked for.
+SUBTITLES = re.compile(
+    r"beadaholique|\bwww\.com\b|"
+    r"^\W*(?:(?:please |and )*(?:click|check out|see) (?:on )?the links? (?:in|below|to)\b.*(?:description|below|video).*|"
+    r"(?:please |and |don['’]t forget to |like and )*subscribe\b.*(?:channel|videos?|updates?|bell).*|"
+    r"(?:go to|visit) (?:the|our|my) (?:website|channel)|the bell\b.*|(?:the )?end|(?:beep(?:ing)?\W*)+|pf+t|[a-z]|"
+    r"(?:the|and|or|be|so|uh+|um+|oh+|a+h+|hmm+)|(?:i'll )?see you (?:in the )?next (?:time|video).*)\W*$", re.I)
+LOOP = re.compile(r"\b(\w+(?:\W+\w+){0,3}?)(?:\W+\1\b){4,}", re.I)     # "Click, click, click, click, click"
+
+
+def invented(text):
+    """True for words a speech model makes up when nobody said anything clear."""
+    return bool(HALLUCINATION.match(text) or SUBTITLES.search(text) or LOOP.search(text))
+
+
 SPELLING = {"chatgpt": "ChatGPT", "chatgbt": "ChatGPT", "linkedin": "LinkedIn", "youtube": "YouTube",
             "github": "GitHub", "whatsapp": "WhatsApp"}
 NAMES = re.compile(r"\b(?:chat[ .,-]{0,2}g[pb]t|linked[ -]?in(?= (?:profile|jobs|feed|page)\b|[.!?]?$)|you[ -]tube|"
@@ -195,7 +211,7 @@ class LocalTranscriber:
         text = NAMES.sub(lambda m: SPELLING[re.sub(r"\W", "", m[0]).lower()],
                          " ".join(" ".join(s.text for s in segments).split()))
         detected = "bn" if BANGLA.search(text) else ("en" if text.isascii() and text else "")
-        clear = text and not HALLUCINATION.match(text) and text.isprintable()
+        clear = text and not invented(text) and text.isprintable()
         result = (text[:500] if clear else "", detected)
         with self._lock:
             while len(self._done) >= 4:

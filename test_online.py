@@ -317,6 +317,18 @@ class HandsFree(unittest.TestCase):
         self.panel.start_job.assert_called_once_with("Find the document", ["Checking screen"])
         self.assertIsNone(self.run.stalled_task)
 
+    def test_noise_and_small_talk_keep_the_paused_task(self):
+        self.run.stalled_task = ("Find the document", ["Checking screen"], time.monotonic())
+        for heard in ("All right.", "Go to www.beadaholique.com to purchase beading supplies and to get started", "Okay."):
+            self.panel.live_event(heard)
+        self.panel.start_job.assert_not_called()
+        self.panel.live_event("Go ahead.")
+        self.panel.start_job.assert_called_once_with("Find the document", ["Checking screen"])
+
+    def test_go_ahead_without_a_paused_task_is_an_answer(self):
+        self.panel.live_event("Go ahead.")
+        self.panel.start_job.assert_called_once_with("Go ahead.")
+
     def test_cancel_and_expiry_discard_timeout(self):
         self.run.stalled_task = ("Find it", ["Checking screen"], time.monotonic())
         self.panel.live_event("Cancel task.")

@@ -57,7 +57,9 @@ def control(text):
         return "clear"
     if not words or not any(c.isalpha() for c in words):
         return "ignore"
-    if re.fullmatch(r"(?:hello|hi|okay|thanks?|thank you(?: for watching)?|confirm|yes|no)", words):
+    if speech_models.invented(text):        # online speech too
+        return "ignore"
+    if re.fullmatch(r"(?:hello|hi|ok|okay|all ?right|alright then|right|hmm+|thanks?|thank you(?: for watching)?|confirm|yes|no)", words):
         return "ignore"
     if re.match(r"^(?:(?:hey )?(?:open ?)?sky[, ]+)?(?:please )?(?:do not|don['’]t|never)\b", words):
         return "ignore"

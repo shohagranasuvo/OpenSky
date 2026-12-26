@@ -290,3 +290,9 @@ Based on the last 50 saved tasks and 390 logged planner steps.
 - `agy conversations clean` leaves the screenshots in `brain/<id>`; `forget()` removes that folder.
 - No Claude plan sign-in: Anthropic's terms do not permit it in other apps.
 - Never run the real `agy` without the login keyring: it then ignores the keyring for an hour.
+
+### Words nobody said (26 Dec 2026)
+
+- "Continue" once opened a bead shop: Whisper Base English turned unclear audio into a video-subtitle line. Reproduced
+  with plain synthetic noise (3 of 60 clips), at up to 91% confidence, so only the wording can tell. `speech_models.invented`.
+- "All right" and "Go ahead" were run as new tasks and lost the paused one. Small talk is now ignored, "go ahead" resumes.

@@ -2173,6 +2173,8 @@ class Panel:
                 words = "resume task" if wants_resume(text) else text.strip(" .!?").lower()
                 stalled = getattr(run, "stalled_task", None)
                 run.stalled_task = None
+                if stalled and words in ("go ahead", "please go ahead", "go ahead please"):
+                    words = "resume task"        # without a paused task it answers the planner's question
                 if words in ("resume", "resume task", "resume the task", "continue"):
                     if stalled and self.memory.enabled and time.monotonic() - stalled[2] < 300:
                         self.start_job(*stalled[:2])
