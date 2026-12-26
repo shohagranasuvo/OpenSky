@@ -540,6 +540,25 @@ class Wiring(unittest.TestCase):
 @unittest.skipUnless((ENGINE / "AppRun").is_file(), "Freefall engine not installed")
 class RealBrain(unittest.TestCase):
     """The installed brain with its offline fake model and a recording portal session."""
+    def setUp(self):
+        # Throwaway state: these tasks and logs landed in the user's own history before.
+        import tempfile
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        state = patch.dict(os.environ, {"XDG_STATE_HOME": home.name})
+        state.start()
+        self.addCleanup(state.stop)
+
+    def test_old_planner_logs_are_trimmed(self):
+        runs = fastdrive.permissions.root()
+        runs.mkdir(parents=True)
+        for n in range(5):
+            (runs / f"s_{n}.jsonl").write_text("{}")
+            os.utime(runs / f"s_{n}.jsonl", (n, n))
+        (runs / "other.txt").write_text("")
+        fastdrive.trim(runs, keep=2)
+        self.assertEqual(sorted(f.name for f in runs.iterdir()), ["other.txt", "s_3.jsonl", "s_4.jsonl"])
+
     def test_status_and_restart_for_the_planner_page(self):
         brain = fastdrive.Brain(ENGINE)
         with patch.object(fastdrive, "saved_keys", return_value={}):

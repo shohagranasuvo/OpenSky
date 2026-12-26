@@ -155,6 +155,8 @@ def navigation_command(heard):
         region = move[1].replace("-", " ").replace("centre", "center").replace("middle", "center")
         if region in POINTER_REGIONS:
             return "move pointer to " + region
+    if re.fullmatch(r"(?:minimi[sz]e|hide) (?:all (?:of )?(?:the |my )?(?:apps|windows|applications)|everything)", words):
+        return "show desktop"
     words = {"open a new tab": "new tab", "open new tab": "new tab",
              "switch windows": "switch window", "switch to the next tab": "next tab",
              "go to the next tab": "next tab", "go to the previous tab": "previous tab",
@@ -169,12 +171,15 @@ class Launch:
     browser: str = ""
     query: str = ""      # words to search for on `name`, only ever as an encoded parameter
     then: tuple = ()     # further launches from the same request, in order
+    app: str = ""        # desktop file of an installed app, taken from the system's own list
 
     def execute(self):
         # Only dictionary values reach an installed app. Never forward transcribed URLs.
         url = (SEARCH["search youtube" if self.name == "youtube" else "search"] + quote_plus(self.query)
                if self.query else WEB.get(self.name))
-        if not url:
+        if self.app:
+            open_installed(self.app, self.name)
+        elif not url:
             open_app(self.name)
         elif self.browser:
             open_app(self.browser, url)
@@ -186,7 +191,8 @@ class Launch:
     def words(self):
         """What it does, for the status line."""
         steps = (self, *self.then)
-        shown = [("Searching " if step.query else "Opening ") + PROPER.get(step.name, step.name.title())
+        shown = [("Searching " if step.query else "Opening ")
+                 + (step.name if step.app else PROPER.get(step.name, step.name.title()))
                  for step in steps]
         return ", then ".join([shown[0], *(row[0].lower() + row[1:] for row in shown[1:])])
 
@@ -248,9 +254,41 @@ def direct_request(heard, recent_browser=""):
     if site in WEB and (site != "browser" or (not browser and target == site)):
         return Launch(site, browser or (recent_browser if site != "browser" else ""))
     app = ALIASES.get("open " + target, "open " + target)[5:]
-    if not browser and verb in ("open", "start", "launch") and app in APPS:
+    app = re.sub(r" (?:app|application)$", "", app)
+    if not browser and app in APPS and (verb in ("open", "start", "launch")
+                                        or (verb in ("go to", "switch to") and app in ("brave", "firefox"))):
         return Launch(app)
+    if not browser and verb in ("open", "start", "launch"):
+        return installed_app(app)
     return None
+
+
+NICKNAMES = {"vs code": "visual studio code", "vscode": "visual studio code", "v s code": "visual studio code"}
+_apps = (0.0, {})        # (read at, {spoken name: (desktop id, display name)})
+
+
+def installed_app(words):
+    """A Launch for the one installed app with exactly this name, else None: a name that is only
+    close, or shared by two apps, is left to the planner."""
+    global _apps
+    if time.monotonic() - _apps[0] > 30 or not _apps[1]:
+        found = {}
+        for info in Gio.AppInfo.get_all():
+            if not info.should_show() or not info.get_id():
+                continue
+            shown = info.get_display_name()
+            name = " ".join(re.sub(r"[.,!?]", " ", shown.lower()).split())
+            for spoken in {name, re.sub(r" media player$", "", name)}:
+                found.setdefault(spoken, []).append((info.get_id(), shown))
+        _apps = (time.monotonic(), {name: rows[0] for name, rows in found.items() if len(rows) == 1})
+    row = _apps[1].get(NICKNAMES.get(words, words)) if len(words) > 2 else None
+    return Launch(row[1], app=row[0]) if row else None
+
+
+def open_installed(app_id, name):
+    app = next((a for a in Gio.AppInfo.get_all() if a.get_id() == app_id), None)
+    if not app or not app.launch([], None):
+        raise RuntimeError(f"Could not open {name}. Check that it is installed.")
 
 
 def replacement(heard, previous):

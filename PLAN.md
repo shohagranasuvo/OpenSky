@@ -255,3 +255,18 @@ nested desktop and checked by screenshot.
 - Test sends a small red picture: a model that cannot name the colour is not offered as working.
 - `bench/connection_check.py` 22/22 and `bench/server_check.py` 4/4, both with a stand-in server.
 - Not done here: a run with a real online GPU or a valid key of NVIDIA, Groq, Hugging Face or Mistral.
+
+## Whole-project review from real use (26 Dec 2026)
+
+Based on the last 50 saved tasks and 390 logged planner steps.
+
+- The design stays. The model took 2,133 s of those steps, the gaps between them 4 s. Speed comes from
+  not asking the model, not from faster plumbing.
+- Default model against `gpt-6-luna`, five Drive tasks, two runs each: 10/10 and 6/10. Luna is
+  faster but less accurate, so the default stays.
+- Unfinished sentences ("Open", "Go to my") went to the planner, 5 s each. `continuous.py` now waits
+  up to 3 s for the rest and recognizes both halves as one sentence.
+- Installed apps open by exact name, "Go to Brave" and "Minimize all apps" run without the planner.
+- A mouse had to move only 25 counts to pause a task. It is now 80, measured as distance, not trembling.
+- A unit test saved its task in the user's own history. Planner logs grew without limit: now 100 are kept.
+- Known: the planner's parser refuses `scroll X Y DY`, about 1 step in 100. It retries by itself.

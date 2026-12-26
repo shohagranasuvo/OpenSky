@@ -165,6 +165,7 @@ def provider_spec(drive_model=""):
 # ---------------------------------------------------------------- history and routines
 
 HISTORY_TASKS = 50
+RUN_LOGS = 100                      # planner logs kept, one per planner session
 HISTORY_STEPS = 60
 CLOCK_KEYS = ("obs", "net", "inf", "disp", "app", "fb")   # Freefall's six clocks, in ms
 
@@ -404,6 +405,7 @@ class Brain:
             state = permissions.private_dir(permissions.root())
             runs = state / "fast-drive-runs"
             runs.mkdir(mode=0o700, exist_ok=True)
+            trim(runs)
             self.log = tempfile.TemporaryFile()
             self.proc = subprocess.Popen(
                 [str(self.engine / "AppRun"), "brain", "--port", str(port), "--provider", provider,
@@ -475,6 +477,14 @@ class Brain:
         with self.lock:
             self._stop()
             self.leaving = final
+
+
+def trim(runs, keep=RUN_LOGS):
+    """Keep the newest planner logs. They hold requests and replies, so they must not pile up."""
+    with suppress(OSError):
+        files = sorted(runs.glob("s_*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
+        for file in files[keep:]:
+            file.unlink(missing_ok=True)
 
 
 BRAIN = Brain()

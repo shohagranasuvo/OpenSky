@@ -21,7 +21,22 @@ CORRECTION = re.compile(
     r"^(?:(?:hey )?(?:open ?)?sky[, ]+)?(?:actually|instead(?: do)?|i mean|"
     r"no[, ]+instead|change (?:the )?task to|switch task to|cancel that and|"
     r"বরং|তার বদলে)[,.! ।]+(.+)", re.I)
+HOLD = 3.0           # how long an unfinished sentence waits for its other half
+WAKE = r"^(?:(?:hey )?(?:open ?)?sky[, ]+)?(?:(?:please|can you|could you|now) )*"
+# "Open…", "Go to my…": nothing can be done with these alone.
+BARE = re.compile(WAKE + r"(?:open|launch|go|go to|switch to|search|search for|look up|find|type|write|click|click on|"
+                  r"double click|press|show|show me|tell me|send|select|create|make)(?: (?:the|my|an|to))*$", re.I)
+# Ends in a word that always has something after it.
+DANGLING = re.compile(r"\b(?:the|my|your|an|and|then|or|of|to|into|from|for|with|then go|and go|and open)$", re.I)
 STOP_WORDS = ("stop listening", "stop online voice", "stop voice control", "স্টপ", "থামো", "শোনা বন্ধ করো")
+
+
+def unfinished(text):
+    """"bare" when a request stops before saying what, "cut" when its last word needs another one, else ""."""
+    words = " ".join(text.strip(" .,!?…-।").split())
+    if BARE.search(words):
+        return "bare"
+    return "cut" if DANGLING.search(words) else ""
 
 
 def control(text):
@@ -59,6 +74,7 @@ class ContinuousVoice:
         self.captions = queue.Queue(maxsize=1)
         self.source = None
         self.interrupt_at = 0
+        self.recording = False       # someone is speaking right now; set by the capture thread
         # These fields are owned by the GTK thread.
         self.ready = False
         self.pending = []
@@ -87,11 +103,24 @@ class ContinuousVoice:
             finally:
                 loop.run(connection.close())
 
+    def give_up(self, stamp, text, kind):
+        """Nobody finished the sentence. Asking the planner what "Open" means took five seconds."""
+        if stamp < max(self.discard_before, self.interrupt_at):
+            return
+        if kind == "bare":
+            self.emit("waiting", f"I heard only “{text.strip(' .!?…')}”. Please say the whole request.")
+        else:
+            self.emit("instruction", (stamp, text))
+
     def process_clips(self, loop, connection):
+        half = None          # (stamp, sound, text, kind, since): a sentence the speaker paused in
         while not self.stop.is_set():
             try:
                 stamp, pcm = self.clips.get(timeout=.1)
             except queue.Empty:
+                if half and not self.recording and time.monotonic() - half[4] > HOLD:
+                    self.give_up(half[0], half[2], half[3])
+                    half = None
                 if connection.proc and time.monotonic() - connection.last >= 60:
                     loop.run(connection.close())
                 continue
@@ -107,6 +136,13 @@ class ContinuousVoice:
                 if cancelled():
                     continue
                 self.emit("sending", self.mode)
+                before, half = half, None
+                if before and (before[0] < max(self.discard_before, self.interrupt_at)
+                               or len(before[1]) + len(pcm) > LIMIT):
+                    before = None
+                if before:
+                    # Recognized again as one sentence: the halves alone are often misheard.
+                    pcm = before[1] + pcm
                 text = loop.run(transcribe(pcm, self.mode, SimpleNamespace(is_set=cancelled),
                                            commands=True, connection=connection))
                 if cancelled():
@@ -115,6 +151,15 @@ class ContinuousVoice:
                 if connection.transcript and control(connection.transcript) in ("ignore", "cancel", "stop"):
                     # A translation must not turn an explicit negation into a task.
                     text = connection.transcript
+                if before and text:
+                    late = re.search(r"\b(cancel|stop listening|never mind)\W*$", text, re.I)
+                    text = late[1] if late else text
+                kind = unfinished(text) if text else ""
+                if kind and control(text) == "task":
+                    half = (stamp, pcm, text, kind, time.monotonic())
+                    self.emit("transcript", (stamp, connection.transcript or text, text.rstrip(" .") + "…"))
+                    self.emit("waiting", "Go on…")
+                    continue
                 if text and control(text) == "stop":
                     self.stop.set()
                     return
@@ -202,6 +247,7 @@ class ContinuousVoice:
                     frames += 1
                     if frames == 1:
                         started = now - .128
+                        self.recording = True
                         self.emit("hearing", True)
                     if len(pcm) > LIMIT:
                         pcm.clear()
@@ -227,6 +273,7 @@ class ContinuousVoice:
                             self.clips.put_nowait((started, early or bytes(pcm)))
                         except queue.Full:
                             self.emit("notice", "Speech queue full. Please repeat your last command.")
+                    self.recording = False
                     pcm.clear()
                     early = None
                     gate.reset()

@@ -6,7 +6,6 @@ import os
 import signal
 import subprocess
 import time
-import re
 import sys
 import threading
 
@@ -2073,6 +2072,10 @@ class Panel:
             stamp, redirect = value
             if stamp >= run.discard_before:
                 self.interrupt_voice(run, stamp, redirect)
+            return False
+        if event == "waiting":
+            if not busy:
+                self.live_view(run, value)
             return False
         if event == "sending":
             run.processing = True

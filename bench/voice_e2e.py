@@ -106,6 +106,20 @@ def scenario():
                 check("  words were shown while speaking", partials and partials[0][0] < listen.ended,
                       f"first after {partials[0][0] - begun:.2f} s: {partials[0][1]!r}" if partials else "none")
             time.sleep(1.5)
+        # A pause in the middle of a sentence, as in the user's own history.
+        opened.clear(), started.clear()
+        for words, pause in (("Open", 1.2), ("YouTube", 0)):
+            audio = tts.speak(words)
+            with said:
+                spoken.append(audio if isinstance(audio, bytes) else audio.tobytes())
+            while spoken:
+                time.sleep(.05)
+            time.sleep(len(audio) / 32000 * (1 if isinstance(audio, bytes) else 2) + pause)
+        deadline = time.monotonic() + 8
+        while not (opened or started) and time.monotonic() < deadline:
+            time.sleep(.02)
+        check("“Open … YouTube” with a pause is one request", opened and opened[0][1] == voice.WEB["youtube"] and not started,
+              (opened or started or [panel.message.get_text()])[0])
         GLib.idle_add(panel.live_switch.set_active, False)
         time.sleep(1.5)
         check("the switch stops listening", panel.online_request is None)

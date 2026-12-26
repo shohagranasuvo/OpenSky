@@ -81,7 +81,8 @@ EV_SYN, EV_KEY, EV_REL, EV_ABS = 0, 1, 2, 3   # not KEY: that is the stop shortc
 BTN_TOUCH = 0x14a
 TOOLS = range(0x140, 0x150)           # finger, palm, double-tap…: contact, not a decision
 BUTTONS = range(0x110, 0x118)
-MOVE_COUNTS = 25                      # mouse travel within WINDOW that counts as "I want control"
+MOVE_COUNTS = 80                      # how far a mouse must get within WINDOW to count as "I want control":
+                                      # about 2 mm on a desk. 25 paused tasks for a bumped table.
 MOVE_MM = 5                           # the same for a finger on a touchpad
 WINDOW = 1.0
 TAP = .25                             # a touch this short is a tap, which clicks
@@ -95,7 +96,7 @@ class Hand:
     as a takeover paused nearly every task on a laptop. Only the kind of event and the distance
     are looked at. Which key was pressed is never kept, logged or passed on."""
     def __init__(self, fd):
-        self.travel = 0
+        self.travel = [0, 0]
         self.since = time.monotonic()
         self.origin, self.touched = {}, None
         self.limits = {}
@@ -117,7 +118,7 @@ class Hand:
         if not data or len(data) % EVENT.size:
             return "used the mouse or keyboard"      # not understood: hand over control
         if now - self.since > WINDOW:
-            self.travel, self.since, self.origin = 0, now, {}
+            self.travel, self.since, self.origin = [0, 0], now, {}
         for _, _, kind, code, value in EVENT.iter_unpack(data):
             if kind == EV_SYN and code == 3:            # events were lost, so there were many
                 return "used the mouse or keyboard"
@@ -133,8 +134,8 @@ class Hand:
             elif kind == EV_KEY and value == 1 and code not in TOOLS:
                 return "clicked" if code in BUTTONS else "pressed a key"
             elif kind == EV_REL and code in (0, 1):
-                self.travel += abs(value)
-                if self.travel >= MOVE_COUNTS:
+                self.travel[code] += value      # distance, so trembling on the spot adds up to nothing
+                if max(map(abs, self.travel)) >= MOVE_COUNTS:
                     return "moved the pointer"
             elif kind == EV_REL and value:
                 return "scrolled"

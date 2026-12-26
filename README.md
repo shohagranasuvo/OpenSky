@@ -39,6 +39,10 @@ The first time OpenSky opens after this update, a short setup asks which planner
 - **App notes** are short instructions for one app, such as "write in British English". They are used only while that app is in front.
 - **History** lists recent tasks with each step's timings, plus **Run again** and saved **routines**.
 
+## What runs without AI
+
+Known sites, searches, installed apps by their exact name ("Open VLC"), "Minimize all apps", scrolling, tabs and zoom run at once, with no AI request. If you pause in the middle of a sentence in hands-free mode ("Open … YouTube"), OpenSky waits up to 3 seconds for the rest.
+
 ## AI connection
 
 ![Settings page with the account in use, its plan limits and the ways to change it](docs/images/connection.png)

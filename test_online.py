@@ -526,6 +526,60 @@ class HandsFree(unittest.TestCase):
         self.run.emit.assert_any_call("notice","offline")
         self.assertTrue(self.run.stop.is_set())
 
+    def test_unfinished_sentences(self):
+        for text in ("Open", "Go.", "Go to my", "Hey Sky, open the…", "please search for", "Click on"):
+            self.assertEqual(continuous.unfinished(text), "bare", text)
+        for text in ("Open Brave and", "Search YouTube for", "Copy this to the"):
+            self.assertEqual(continuous.unfinished(text), "cut", text)
+        for text in ("Open Brave", "Scroll down", "Stop", "Play", "Press enter", "Turn the wifi on", "Type the letter a",
+                     "Zoom in", "Go back", "Click the search box", "continue", "Sign in", "Create a folder"):
+            self.assertEqual(continuous.unfinished(text), "", text)
+
+    def heard(self, clips, answers, hold=.3):
+        """What the panel is told for these clips. A number is a pause."""
+        def speak():
+            for clip in clips:
+                if isinstance(clip, bytes):
+                    self.run.clips.put((time.monotonic(), clip))
+                elif callable(clip):
+                    clip()
+                else:
+                    time.sleep(clip)
+            time.sleep(.2)
+            self.run.stop.set()
+        async def answer(pcm, *_, **__):
+            return answers[pcm]
+        with patch.object(continuous, "transcribe", side_effect=answer), patch.object(continuous, "HOLD", hold):
+            thread = threading.Thread(target=speak)
+            thread.start()
+            self.run.consume()
+            thread.join()
+        calls = [e.args for e in self.run.emit.call_args_list]
+        return [v[1] for k, v in calls if k == "instruction"], [v for k, v in calls if k == "waiting"]
+
+    def test_a_pause_in_a_sentence_does_not_split_it(self):
+        told, _ = self.heard([b"open", .1, b"brave"], {b"open": "Open.", b"openbrave": "Open Brave."})
+        self.assertEqual(told, ["Open Brave."])
+
+    def test_a_sentence_nobody_finishes(self):
+        told, shown = self.heard([b"open", .7], {b"open": "Open."})
+        self.assertEqual(told, [])
+        self.assertIn("I heard only “Open”", shown[-1])
+
+    def test_a_longer_cut_sentence_is_still_carried_out(self):
+        told, _ = self.heard([b"x", .7], {b"x": "Who is this message from"})
+        self.assertEqual(told, ["Who is this message from"])
+
+    def test_it_waits_while_someone_is_still_speaking(self):
+        def start(): self.run.recording = True
+        def end(): self.run.recording = False
+        told, _ = self.heard([b"open", .1, start, .7, b"brave", end], {b"open": "Open", b"openbrave": "Open Brave"})
+        self.assertEqual(told, ["Open Brave"])
+
+    def test_cancel_after_an_unfinished_sentence(self):
+        told, _ = self.heard([b"open", .1, b"no"], {b"open": "Open", b"openno": "Open. Cancel."})
+        self.assertEqual(told, ["Cancel"])
+
     def test_uninterrupted_capture_during_transcription(self):
         started, release = threading.Event(), threading.Event()
         async def delayed(pcm, *args, **kwargs):

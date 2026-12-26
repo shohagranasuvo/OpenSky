@@ -5,7 +5,6 @@ import selectors
 import shutil
 import subprocess
 import sys
-import time
 
 
 def rows(data, key="data"):

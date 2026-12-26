@@ -831,6 +831,37 @@ class InstantRequests(unittest.TestCase):
                      "Search for cats on YouTube and play the first one", "Do not open Instagram"):
             self.assertIsNone(voice.direct_requests(text), text)
 
+    def test_simple_requests_that_went_to_the_planner(self):
+        import voice
+        self.assertEqual(voice.direct_requests("Go to Brave"), voice.Launch("brave"))
+        self.assertIsNone(voice.direct_requests("Go to the settings"))       # maybe those of the app in front
+        for text in ("Minimize all the apps.", "minimise all windows", "Hide everything", "please minimize everything"):
+            self.assertEqual(voice.navigation_command(text), "show desktop", text)
+        for text in ("Minimize all the apps and open Brave", "Minimize Brave", "Hide all comments"):
+            self.assertIsNone(voice.navigation_command(text), text)
+
+    def test_installed_apps_open_by_their_exact_name(self):
+        import voice
+        class App:
+            def __init__(self, id, name, shown=True): self.id, self.name, self.shown = id, name, shown
+            def get_id(self): return self.id
+            def get_display_name(self): return self.name
+            def should_show(self): return self.shown
+            def launch(self, *_): opened.append(self.id); return True
+        opened = []
+        apps = [App("vlc.desktop", "VLC media player"), App("code.desktop", "Visual Studio Code"), App("r.desktop", "R"),
+                App("a.desktop", "Notes"), App("b.desktop", "Notes"), App("viewer.desktop", "Image Viewer"),
+                App("hidden.desktop", "Hidden Tool", False)]
+        with patch.object(voice, "_apps", (0.0, {})), patch.object(voice.Gio.AppInfo, "get_all", lambda: apps):
+            for text, name in (("Open VLC", "VLC media player"), ("open the vlc media player app.", "VLC media player"),
+                               ("Launch VS Code", "Visual Studio Code"), ("Open Image Viewer please", "Image Viewer")):
+                self.assertEqual(voice.direct_requests(text).words(), "Opening " + name)
+            voice.direct_requests("Open VLC").execute()
+            self.assertEqual(opened, ["vlc.desktop"])
+            for text in ("Open notes", "Open image", "Open hidden tool", "Open R", "Close VLC", "Go to VLC",
+                         "Open VLC and play my music", "Open the image viewer settings"):
+                self.assertIsNone(voice.direct_requests(text), text)
+
     def test_search_words_are_only_a_parameter(self):
         import voice
         with patch.object(voice, "open_url") as opened:
@@ -912,6 +943,8 @@ class DeliberateTakeover(unittest.TestCase):
         self.assertEqual(self.feed((17, 1, 1), (4, 4, 30), (0, 0, 0)), "")      # lights, scan code
         self.assertEqual(self.feed((1, 28, 0)), "")                              # Enter released
         self.assertEqual(self.feed((2, 0, 1), (2, 1, -2)), "")                   # a mouse jitters
+        for step in range(60):                                                   # the desk trembles
+            self.assertEqual(self.feed((2, 0, 9 if step % 2 else -9), (2, 1, 4)if step < 9 else (0, 0, 0)), "")
         self.assertEqual(self.feed((1, 0x14a, 1), (1, 0x145, 1), (3, 0, 900), (3, 1, 400)), "")
         for step in range(40):                                                   # a finger rests, drifting
             self.assertEqual(self.feed((3, 0, 900 + step * 3), (3, 1, 400), after=.1), "")
@@ -919,7 +952,7 @@ class DeliberateTakeover(unittest.TestCase):
 
     def test_a_takeover(self):
         for events, words in ((((1, 30, 1),), "pressed a key"), (((1, 0x110, 1),), "clicked"),
-                              (((2, 8, -1),), "scrolled"), (((2, 0, 20), (2, 1, 9)), "moved the pointer"),
+                              (((2, 8, -1),), "scrolled"), (((2, 0, 60), (2, 1, 9), (2, 0, 30)), "moved the pointer"),
                               (((3, 0, 900), (3, 0, 1100)), "moved the pointer"),
                               (((0, 3, 0),), "used the mouse or keyboard")):
             self.setUp()
