@@ -258,6 +258,7 @@ class Takeover:
 
 if __name__ == "__main__":
     import argparse
+    import sys
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["status", "install", "remove"])
     choice = parser.parse_args().action
@@ -268,6 +269,8 @@ if __name__ == "__main__":
         end = time.monotonic() + 3           # settings are saved by another process
         while ready != (choice == "install") and time.monotonic() < end:
             time.sleep(.1)
-            ready = shortcut()
+            # A new process: this one may keep seeing the settings as they were before.
+            ready = subprocess.run([sys.executable, "-I", __file__, "status"], capture_output=True,
+                                   text=True).stdout.startswith("Ctrl")
     print("Ctrl+Alt+X registered" if ready else "Shortcut not registered")
     raise SystemExit(choice != "status" and ready != (choice == "install"))
