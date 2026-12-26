@@ -72,7 +72,7 @@ claim success from an input acknowledgement or a launched application alone.
 """
 
 
-def command(directory, model=None):
+def command(directory, model=None, effort=""):
     codex = shutil.which("codex")
     if not codex:
         raise RuntimeError("Codex is missing. Install the Codex CLI and sign in.")
@@ -82,6 +82,8 @@ def command(directory, model=None):
     model = selected_model("drive", DRIVE_MODEL) if model is None else model
     if model:
         args.extend(["-c", "model=" + json.dumps(model)])
+    if effort:
+        args.extend(["-c", "model_reasoning_effort=" + json.dumps(effort)])
     for key, value in dict(command=str(ROOT / "OpenSky"), args=["--mcp"],
                            cwd=str(ROOT), startup_timeout_sec=20, tool_timeout_sec=130,
                            **{"env.OPENSKY_CONTROL": str(directory)}).items():
@@ -96,6 +98,9 @@ def command(directory, model=None):
 
 
 class Job:
+    QUIET = 75                                  # seconds without a sign of life before the task pauses
+    PLANNER = "Codex"
+
     def __init__(self, task, emit, history=()):
         self.task, self.emit = task, emit
         self.steps = list(history)
@@ -123,7 +128,7 @@ class Job:
 
     def watchdog(self):
         quiet = time.monotonic() - self.last_activity
-        if quiet >= 75:
+        if quiet >= self.QUIET:
             self.stalled = True
             self.pause.set()
         elif quiet >= 15 and not self.waiting:
@@ -214,7 +219,7 @@ class Job:
         elif self.input_failed or self.unverified:
             self.emit("failed", "The last input failed or could not be verified. Check the target before continuing.")
         elif self.error or not self.completed or not self.result:
-            self.emit("failed", self.error or "No result from Codex. Check your connection and sign-in.")
+            self.emit("failed", self.error or f"No result from {self.PLANNER}. Check your connection and sign-in.")
         else:
             self.emit("finished", self.result)
 
@@ -258,18 +263,24 @@ class Job:
         prompt = self.prompt()
         if self.cancel.is_set() or self.pause.is_set():
             return
-        args = command(directory, self.model)
+        import fastdrive
+        effort = fastdrive.settings()["effort"] and fastdrive.effort(fastdrive.DEFAULT_PROVIDER + (self.model or ""))
+        args = command(directory, self.model, effort)
         image, note = self.first_view(directory)
         if image:
             # -i takes several values, so put it where the next token is a flag.
             args = [args[0], args[1], "-i", str(image), *args[2:]]
             prompt = prompt.replace("User request: ", note + "User request: ", 1)
-        if self.desktop and not self.resuming and len(self.task) <= 140 and re.match(
+        if not effort and self.desktop and not self.resuming and len(self.task) <= 140 and re.match(
                 r"^(?:please )?(?:move|click|double.click|type|press|drag|scroll|zoom|switch)\b",
                 self.task, re.I) and not re.search(r"\b(?:then|after|before|until|except|unless|if)\b", self.task, re.I):
             args = [*args[:-1], "-c", 'model_reasoning_effort="low"', args[-1]]
+        self.converse(args, prompt, directory)
+
+    def converse(self, args, prompt, directory, cwd=ROOT, env=None):
+        """Run the planner's program on this prompt until it ends, or the user pauses or stops."""
         proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, cwd=ROOT, start_new_session=True)
+                                stderr=subprocess.DEVNULL, cwd=cwd, env=env, start_new_session=True)
         def read():
             for line in proc.stdout:
                 try:
@@ -297,7 +308,7 @@ class Job:
                     break
                 if proc.poll() is not None:
                     if proc.returncode and not self.error:
-                        self.error = "Codex exited unexpectedly. Check your account and connection."
+                        self.error = f"{self.PLANNER} exited unexpectedly. Check your account and connection."
                     break
                 self.cancel.wait(.05)
         finally:

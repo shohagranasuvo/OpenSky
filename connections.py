@@ -25,10 +25,11 @@ from urllib.parse import urlsplit
 
 from gi.repository import Gio, GLib
 
+import antigravity
 import fastdrive
 from fastdrive import SERVER
 
-NAMES = {"chatgpt": "ChatGPT", "anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google Gemini",
+NAMES = {"chatgpt": "ChatGPT", "antigravity": "Antigravity", "anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google Gemini",
          "openrouter": "OpenRouter", "deepseek": "DeepSeek", "ollama": "Ollama", "lmstudio": "LM Studio",
          SERVER: "Your server"}
 LOCAL = {"ollama": "http://127.0.0.1:11434/v1", "lmstudio": "http://127.0.0.1:1234/v1"}
@@ -607,6 +608,87 @@ class SignIn:
         background(work)
 
 
+class Antigravity:
+    """The Google account of the user's own `agy`, which signs in and keeps the account itself.
+
+    States: checking, in, out, waiting (its sign-in page is open), missing, error."""
+    LIMIT = 600
+    listeners = []
+    state = ("checking", "Checking the Antigravity sign-in…")
+    person = ""
+    models = {}                                 # model: (title, thinking levels)
+    turn = 0
+    process = None
+
+    @classmethod
+    def publish(cls, state, words, person="", models=None):
+        cls.state, cls.person = (state, words), person
+        if models is not None:
+            cls.models = models or cls.models
+        for listener in list(cls.listeners):
+            listener()
+
+    @classmethod
+    def _work(cls, work, state, words):
+        """Run `work()` in the background, then show the account unless something newer started."""
+        cls.turn += 1
+        turn = cls.turn
+        cls.publish(state, words, cls.person)
+
+        def body():
+            trouble = work()
+            found = antigravity.look()
+
+            def show():
+                if turn == cls.turn:
+                    cls.publish(found[0], trouble if trouble and found[0] != "in" else found[1], *found[2:])
+            later(show)
+        background(body)
+
+    @classmethod
+    def check(cls):
+        if cls.state[0] != "waiting":
+            cls._work(lambda: "", "checking", "Checking the Antigravity sign-in…")
+
+    @classmethod
+    def sign_in(cls):
+        """Google's own sign-in: `agy` opens the page and keeps the account. OpenSky sees neither."""
+        def work():
+            try:
+                cls.process = subprocess.Popen([antigravity.binary(), "login"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                               stderr=subprocess.DEVNULL, env=antigravity.environment(), start_new_session=True)
+                if cls.process.wait(cls.LIMIT) == 0:
+                    return ""
+            except subprocess.TimeoutExpired:
+                cls.process.kill()
+                cls.process.wait()
+            except OSError:
+                pass
+            return "The sign-in did not finish. Try again, or run agy login in a terminal."
+        if cls.state[0] != "waiting":
+            cls._work(work, "waiting", "Finish signing in on Google's page in your browser.")
+
+    @classmethod
+    def cancel(cls):
+        if cls.process and cls.process.poll() is None:
+            cls.process.terminate()             # the sign-in ends, and the account is looked up again
+
+    @classmethod
+    def sign_out(cls):
+        def work():
+            with suppress(OSError):
+                antigravity.ask("logout")
+            return ""
+        cls._work(work, "checking", "Signing out…")
+
+
+def antigravity_check():
+    state, words = Antigravity.state
+    return {"in": Check("ok", "Connected", Antigravity.person), "out": Check("none", "Signed out", words),
+            "missing": Check("none", "Not installed", words), "error": Check("offline", "Not checked", words),
+            "waiting": Check("checking", "Signing in", words)}.get(state) or Check("checking", "Checking", "")
+
+
 def chatgpt_check():
     """The ChatGPT account as a Check, like every other connection."""
     state, words = SignIn.state
@@ -766,9 +848,9 @@ def active_vendor():
 def active():
     """(vendor, Check) for what the next task will use."""
     vendor = active_vendor()
-    return vendor, chatgpt_check() if vendor == "chatgpt" else Keys.get(vendor)
+    return vendor, chatgpt_check() if vendor == "chatgpt" else antigravity_check() if vendor == "antigravity" else Keys.get(vendor)
 
 
 def check_active():
     vendor = active_vendor()
-    SignIn.check() if vendor == "chatgpt" else Keys.check(vendor)
+    SignIn.check() if vendor == "chatgpt" else Antigravity.check() if vendor == "antigravity" else Keys.check(vendor)

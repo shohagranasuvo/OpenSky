@@ -344,7 +344,7 @@ class Settings:
 
     # ---- AI connection ------------------------------------------------------------------
     def models(self, page):
-        self.connection = connection_page.Page(page, self.panel, self.host, self.setup_again)
+        self.connection = connection_page.Page(page, self.panel, self.host, self.setup_again, lambda: self.select("agents"))
 
     def setup_again(self):
         Onboarding(self.panel).present()

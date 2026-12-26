@@ -48,7 +48,8 @@ KEYS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "gemini": 
         "openai-compatible": "OPENAI_COMPATIBLE_API_KEY"}
 SERVER = "openai-compatible"        # a server of the user's own, or any service with the same interface
 DEFAULT_PROVIDER = "chatgpt:"       # the ChatGPT plan through the user's Codex CLI, no key
-SPEC = re.compile(r"(chatgpt|openai-compatible|openai|anthropic|gemini|openrouter|deepseek|ollama|lmstudio):[A-Za-z0-9._:/@+-]{0,120}")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")   # how long a model thinks before it answers
+SPEC = re.compile(r"(chatgpt|antigravity|openai-compatible|openai|anthropic|gemini|openrouter|deepseek|ollama|lmstudio):[A-Za-z0-9._:/@+-]{0,120}")
 
 
 # ---------------------------------------------------------------- settings and keys
@@ -77,6 +78,7 @@ def settings():
     engine = data.get("engine") if data.get("engine") in ("fast", "classic") else "fast"
     provider = data.get("provider") if isinstance(data.get("provider"), str) and SPEC.fullmatch(data["provider"]) else ""
     return {"engine": engine, "provider": provider, "server": valid_server(data.get("server")),
+            "effort": data.get("effort") if data.get("effort") in EFFORTS else "",
             "speak": data.get("speak") is True,          # spoken replies, off by default
             "private": data.get("private") is True,      # Private mode: one app only
             "agents": data.get("agents") is True,        # other AI apps may give tasks (agent_door.py)
@@ -92,7 +94,9 @@ def save_settings(**changes):
             raise ValueError(f"{flag} must be true or false.")
     if changes.get("server") and not valid_server(changes["server"]):
         raise ValueError("Use an https:// address.")
-    unknown = set(changes) - {"engine", "provider", "server", "speak", "onboarded", "private", "agents"}
+    if changes.get("effort") and changes["effort"] not in EFFORTS:
+        raise ValueError("Unknown thinking level.")
+    unknown = set(changes) - {"engine", "provider", "server", "effort", "speak", "onboarded", "private", "agents"}
     if unknown:
         raise ValueError("Unknown setting: " + ", ".join(sorted(unknown)))
     if changes.get("provider") and not SPEC.fullmatch(changes["provider"]):
@@ -160,6 +164,40 @@ def provider_spec(drive_model=""):
     if chosen:
         return chosen
     return DEFAULT_PROVIDER + (drive_model if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", drive_model or "") else "")
+
+
+def fast(engine=None):
+    """Drive uses the fast engine. Antigravity runs a task by itself (antigravity.py)."""
+    choice = settings()
+    return choice["engine"] == "fast" and (engine or BRAIN).available() and not choice["provider"].startswith("antigravity:")
+
+
+def efforts(spec):
+    """The thinking levels this planner can be told to use, lowest first. () when it cannot be told."""
+    vendor, _, model = spec.partition(":")
+    if vendor == "chatgpt":
+        try:
+            folder = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+            models = json.loads((folder / "models_cache.json").read_bytes())["models"]
+            listed = {m["slug"]: {level["effort"] for level in m["supported_reasoning_levels"]} for m in models}
+        except (OSError, ValueError, TypeError, KeyError):
+            listed = {}
+        return tuple(e for e in EFFORTS if e in listed.get(model, ())) or EFFORTS[:4]
+    if vendor == "antigravity":
+        import connections
+        return connections.Antigravity.models.get(model, ("", ()))[1] or EFFORTS[:4]
+    return EFFORTS[:3] if vendor in (SERVER, "lmstudio") else ()
+
+
+def effort(spec):
+    """The level to use: the user's choice, or the closest lower one this model has. An account's
+    model starts at its lowest, which answers soonest. "" leaves a server's model as it is."""
+    levels, chosen = efforts(spec), settings()["effort"]
+    if not levels:
+        return ""
+    if not chosen:
+        return levels[0] if spec.startswith(("chatgpt:", "antigravity:")) else ""
+    return next((e for e in reversed(levels) if EFFORTS.index(e) <= EFFORTS.index(chosen)), levels[0])
 
 
 # ---------------------------------------------------------------- history and routines
@@ -363,15 +401,18 @@ class Brain:
         return ended
 
     def ensure(self, provider, cancel=None):
+        if provider.startswith("antigravity:"):
+            raise RuntimeError("Antigravity starts with each task. There is nothing to start before it.")
         if self.keys is None:
             self.keys = saved_keys()
+        thinking = effort(provider)
         custom = provider.startswith(SERVER + ":")
         server = settings()["server"] if custom else ""
         if custom and not server:
             raise RuntimeError("Your own server has no address yet. Add it in Settings > AI connection.")
         # The server's key goes to that server only.
         keys = {n: k for n, k in self.keys.items() if custom or n != KEYS[SERVER]}
-        signature = (provider, server, tuple(sorted((n, hashlib.sha256(k.encode()).hexdigest()) for n, k in keys.items())))
+        signature = (provider, server, thinking, tuple(sorted((n, hashlib.sha256(k.encode()).hexdigest()) for n, k in keys.items())))
         with self.lock:
             if self.proc and self.proc.poll() is None and self.signature == signature and not self.outdated:
                 return self.url, self.token
@@ -393,6 +434,8 @@ class Brain:
                 # Tests: Freefall allows one acting agent per home folder. A benchmark must
                 # not block, or be blocked by, the user's own running OpenSky.
                 env["HOME"] = home
+            if thinking:
+                env["FREEFALL_CODEX_EFFORT" if provider.startswith("chatgpt:") else "FREEFALL_REASONING_EFFORT"] = thinking
             if custom:
                 env["FREEFALL_OPENAI_COMPATIBLE_BASE_URL"] = server
             env.update(keys, FREEFALL_OWNER_TOKEN=token, FREEFALL_OWNER_BRAIN=url, PYTHONUNBUFFERED="1",

@@ -279,3 +279,14 @@ Based on the last 50 saved tasks and 390 logged planner steps.
 - The dock showed a grey icon because the launcher did not name the window (`StartupWMClass`), and an old
   icon index hid ours. New icon in `icons/`.
 - MIT licence.
+
+## 1.1.0: thinking levels and Antigravity (26 Dec 2026)
+
+- Thinking level for ChatGPT (from Codex's own model list), Antigravity, own servers and LM Studio. The engine cannot
+  pass one to the API-key vendors. One real task: 11.1 s at Low, 14.7 s at Extra high.
+- Antigravity runs as the agent (`antigravity.py`), never as a model behind the fast engine: its terms forbid "a raw
+  model proxy for an external agent loop". `agy acp` was rejected: it ignores `--settings`, so the user's own
+  "always proceed" would let text on the screen run commands. Headless mode honours the lockdown.
+- `agy conversations clean` leaves the screenshots in `brain/<id>`; `forget()` removes that folder.
+- No Claude plan sign-in: Anthropic's terms do not permit it in other apps.
+- Never run the real `agy` without the login keyring: it then ignores the keyring for an hour.

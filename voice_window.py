@@ -32,6 +32,7 @@ import connection_page
 import connections
 import settings_window
 import speech_out
+from antigravity import AntigravityJob
 from fastdrive import FastJob
 from continuous import ContinuousVoice, control, MAX_WAIT, CORRECTION
 from conversation import Conversation, wants_resume
@@ -184,6 +185,7 @@ class Panel:
         self.build()
         connections.SignIn.listeners.append(self.show_connection)
         connections.Keys.listeners.append(self.show_connection)
+        connections.Antigravity.listeners.append(self.show_connection)
         connections.check_active()
         self.idle("")
         self.mode.connect("notify::selected", self.select_mode)
@@ -1227,7 +1229,7 @@ class Panel:
             for toggle in self.mode_buttons.values():
                 toggle.set_active(False)
         # Guide on the Fast engine uses the same planner as Drive, so it needs no setup here.
-        fast_guide = n == 1 and fastdrive.settings()["engine"] == "fast" and fastdrive.BRAIN.available()
+        fast_guide = n == 1 and fastdrive.fast()
         external = n in (1, 2, 3) and not fast_guide
         self.options.set_visible(external)
         self.target.set_placeholder_text("The running app to work in" if n == 3 else
@@ -1400,7 +1402,7 @@ class Panel:
             return
         mode = MODES[self.mode.get_selected()]
         # Guide on the Fast engine draws on this screen through the overlay, like Freefall's app.
-        fast_guide = mode == "guide" and fastdrive.settings()["engine"] == "fast" and fastdrive.BRAIN.available()
+        fast_guide = mode == "guide" and fastdrive.fast()
         external = mode != "drive" and not fast_guide
         quick = navigation_command(text) if not external and not history else None
         if not external and not history:
@@ -1444,7 +1446,7 @@ class Panel:
         elif quick:
             job = ShortcutJob(text, emit, quick, voice)
         else:
-            engine = FastJob if fastdrive.settings()["engine"] == "fast" and fastdrive.BRAIN.available() else Job
+            engine = AntigravityJob if connections.active_vendor() == "antigravity" else FastJob if fastdrive.fast() else Job
             if fast_guide:
                 engine = lambda task, emit, history=(): FastJob(task, emit, history, mode="guide")
             job = VoiceJob(text, emit, voice, engine) if voice else engine(text, emit, history)
@@ -2116,7 +2118,7 @@ class Panel:
             return False
         if action == "models":
             answer = (f"Speech recognition uses {model_name(self.audio_model or speech_models.effective(self.selected_audio_model) or AUDIO_MODEL)}. "
-                      f"Drive uses {model_name(self.last_drive_model or DRIVE_MODEL)}.")
+                      f"Drive uses {self.planner_name()}.")
             if busy:
                 self.footer.set_text(answer)
             else:
@@ -2830,7 +2832,7 @@ def main():
             GLib.idle_add(panel.listen_on_open)
             if fastdrive.BRAIN.available() and not fastdrive.settings()["onboarded"]:
                 GLib.idle_add(lambda: (settings_window.Onboarding(panel).present(), False)[1])
-            if fastdrive.settings()["engine"] == "fast" and fastdrive.BRAIN.available():
+            if fastdrive.fast():
                 spec = fastdrive.provider_spec(panel.selected_drive_model or DRIVE_MODEL)
                 threading.Thread(target=fastdrive.warm, args=(spec,), daemon=True, name="opensky-brain").start()
 

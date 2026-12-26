@@ -7,7 +7,7 @@ These steps target **Ubuntu 26.04 LTS with GNOME, Wayland and Python 3.14**. Wor
 Download the installer from [Releases](https://github.com/shohagranasuvo/OpenSky/releases/latest) and run it:
 
 ```bash
-bash OpenSky-1.0.0-installer.sh
+bash OpenSky-1.1.0-installer.sh
 ```
 
 To check the download first, put `SHA256SUMS` from the same page beside it and run `sha256sum -c SHA256SUMS`.
@@ -30,6 +30,7 @@ Everything is in `~/.local/share/OpenSky`. A newer installer updates it and keep
 OpenSky asks on its first start. You need one of these for AI tasks; opening apps and sites, scrolling and shortcuts work without:
 
 - a ChatGPT plan, through the [Codex CLI](https://developers.openai.com/codex/cli/)
+- a Google account, through the [Antigravity CLI](https://antigravity.google/docs/cli/overview) (slower)
 - an API key from Anthropic, OpenAI, Google Gemini, OpenRouter or DeepSeek
 - your own server, or a model on this computer
 

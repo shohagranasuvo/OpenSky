@@ -6,10 +6,13 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
+import antigravity  # noqa: E402
+import model_info  # noqa: E402
 import connections  # noqa: E402
 import fastdrive  # noqa: E402
 from connections import SERVER, Check, Keys, SignIn  # noqa: E402
 
+LEVELS = {"": "Model's own", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Maximum"}
 DOTS = {"ok": "ready", "checking": "live", "warn": "warn", "bad": "bad"}
 
 
@@ -110,7 +113,7 @@ def tile(letter):
 
 class Page:
     """Fills a settings page. `panel` is the main window: it is told when the choice changes."""
-    def __init__(self, page, panel, host, setup_again):
+    def __init__(self, page, panel, host, setup_again, ai_apps):
         self.panel = panel
         self.page = page
         page.append(text("In use now", "heading"))
@@ -119,11 +122,25 @@ class Page:
         middle.set_hexpand(True)
         self.now_test = button("Check now", self.check_now)
         page.append(row(self.now_tile, middle, self.now_chip, self.now_test, spacing=12))
+        self.levels, self.filling = [], False
+        self.thinking = Gtk.DropDown.new_from_strings([""])
+        self.thinking.connect("notify::selected", self.pick_level)
+        name = text("Thinking", "label", wrap=False)
+        note = text("More thinking helps with hard tasks, and every step takes longer.", "caption")
+        both = column(name, note, spacing=1)
+        both.set_hexpand(True)
+        self.thinking_row = row(both, self.thinking, spacing=12)
+        page.append(self.thinking_row)
 
         page.append(text("ChatGPT account", "heading"))
         page.append(text("Uses your ChatGPT plan through Codex, no key needed. Online speech uses this account too."))
         self.account = Account(self, host)
         page.append(self.account)
+
+        page.append(text("Other accounts", "heading"))
+        self.antigravity = Antigravity(self)
+        self.claude = Claude(self, ai_apps)
+        page.append(column(self.antigravity, self.claude, spacing=0))
 
         page.append(text("API keys", "heading"))
         page.append(text("Kept in your login keyring. A key goes only to its own service and to the planner on this "
@@ -168,6 +185,9 @@ class Page:
 
         on_screen(page, Keys.listeners, self.key_changed, self.opened)
         on_screen(page, SignIn.listeners, self.account_changed, lambda: None)
+        on_screen(page, connections.Antigravity.listeners, self.account_changed, connections.Antigravity.check)
+        if picker := getattr(panel, "drive_model_picker", None):      # another model can have other levels
+            picker.connect("notify::selected", lambda *_: GLib.idle_add(lambda: self.show_now() or False))
 
     # ---- state -------------------------------------------------------------------------
     def opened(self):
@@ -184,10 +204,12 @@ class Page:
 
     def account_changed(self, *_):
         self.account.refresh()
+        self.antigravity.refresh()
         self.show_now()
 
     def refresh(self):
         self.account.refresh()
+        self.antigravity.refresh()
         for item in self.rows.values():
             item.refresh()
         self.show_now()
@@ -202,17 +224,46 @@ class Page:
             check = Check("bad", "Needs an address", "Add your server's address below, or use the ChatGPT account.")
         elif vendor in fastdrive.KEYS and check.state == "none":
             check = Check("bad", "Needs a key", f"Add a {name} key below, or use the ChatGPT account.")
-        elif vendor == "chatgpt" and check.state == "none":
+        elif vendor in ("chatgpt", "antigravity") and check.state == "none":
             check = Check("bad", check.title, "Sign in below, or use an API key.")
         words = check.detail or ("Ready for your next task." if check.state == "ok" else "")
         tell(self.now_words, words)
         self.now_chip.show_check(check)
         self.now_test.set_sensitive(check.state != "checking")
+        self.show_level()
+
+    def spec(self):
+        """What plans the next task, as vendor:model."""
+        model = getattr(self.panel, "selected_drive_model", "") or model_info.DRIVE_MODEL
+        classic = fastdrive.settings()["engine"] != "fast"
+        return fastdrive.DEFAULT_PROVIDER + (model or "") if classic else fastdrive.provider_spec(model)
+
+    def show_level(self):
+        """Only the levels the model in use really has."""
+        spec = self.spec()
+        levels, now = list(fastdrive.efforts(spec)), fastdrive.effort(spec)
+        if levels and spec.startswith((SERVER, "lmstudio")):
+            levels.insert(0, "")                  # a server's model may know no levels: send none
+        self.thinking_row.set_visible(bool(levels))
+        self.filling = True
+        if levels != self.levels:
+            self.levels = levels
+            self.thinking.set_model(Gtk.StringList.new([LEVELS[level] for level in levels]))
+        if now in levels:
+            self.thinking.set_selected(levels.index(now))
+        self.filling = False
+
+    def pick_level(self, *_):
+        index = self.thinking.get_selected()
+        if not self.filling and index < len(self.levels):
+            fastdrive.save_settings(effort=self.levels[index])
 
     def check_now(self):
         vendor = connections.active_vendor()
         if vendor == "chatgpt":
             SignIn.check(refresh=True)
+        elif vendor == "antigravity":
+            connections.Antigravity.check()
         elif vendor in self.rows:
             Keys.test(vendor, self.rows[vendor].model())
 
@@ -384,24 +435,121 @@ class Account(Gtk.Box):
         self.models.set_visible(known and not waiting)
 
 
-class Vendor(Gtk.Box):
-    """One service: its state on the closed row; key, model and tests when opened."""
-    def __init__(self, owner, vendor, choice):
+class Fold(Gtk.Box):
+    """A row that opens: letter, name, one line about it and its state; more inside."""
+    def __init__(self, name):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.add_css_class("vendor")
-        self.owner, self.vendor, self.local = owner, vendor, vendor in connections.LOCAL
-        self.name = connections.NAMES[vendor]
-        self.default = (choice.get("spec") or "").split(":", 1)[-1]
-        self.names, self.filling = [], False
         self.chip, self.detail = Chip(), text(css="caption")
-        names = column(text(self.name, "label", wrap=False), self.detail, spacing=1)
+        names = column(text(name, "label", wrap=False), self.detail, spacing=1)
         names.set_hexpand(True)
         names.set_valign(Gtk.Align.CENTER)
         self.arrow = Gtk.Image.new_from_icon_name("pan-end-symbolic")
-        self.head = Gtk.Button(child=row(tile(self.name[:1]), names, self.chip, self.arrow, spacing=12))
-        self.head.add_css_class("vendor-head")
-        self.head.connect("clicked", lambda *_: self.open(not self.more.get_reveal_child()))
-        self.append(self.head)
+        head = Gtk.Button(child=row(tile(name[:1]), names, self.chip, self.arrow, spacing=12))
+        head.add_css_class("vendor-head")
+        head.connect("clicked", lambda *_: self.open(not self.more.get_reveal_child()))
+        self.append(head)
+        self.inside = column(spacing=10)
+        self.inside.add_css_class("vendor-body")
+        self.more = Gtk.Revealer(child=self.inside, transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN, transition_duration=180)
+        self.append(self.more)
+
+    def open(self, on):
+        self.more.set_reveal_child(on)
+        self.arrow.set_from_icon_name("pan-down-symbolic" if on else "pan-end-symbolic")
+
+
+class Antigravity(Fold):
+    """The Google account of the user's own Antigravity CLI, and its models."""
+    def __init__(self, owner):
+        super().__init__("Antigravity")
+        self.owner, self.names, self.filling = owner, [], False
+        account = connections.Antigravity
+        self.inside.append(text("Your installed Antigravity does the whole task with OpenSky's desktop tools. In that task it cannot "
+                                "run commands, open files or use the web. It is slower than ChatGPT: expect 15 seconds or more "
+                                "for a step. Google receives the pictures of your screen. Guide mode is not available with it.", "caption"))
+        self.pick = Gtk.DropDown.new_from_strings([""])
+        self.pick.set_hexpand(True)
+        self.pick.connect("notify::selected", self.picked)
+        self.use_button = button("Use", self.use)
+        self.model_row = row(text("Model", "caption", wrap=False), self.pick, self.use_button)
+        self.inside.append(self.model_row)
+        self.sign_in = button("Sign in with Google", account.sign_in, "suggested-action")
+        self.cancel = button("Cancel", account.cancel)
+        self.get = button("Get Antigravity", lambda: connections.open_page(antigravity.DOWNLOAD))
+        self.again = button("Check again", account.check)
+        self.sign_out = sure("Sign out", "Sign out of the Antigravity CLI too?", account.sign_out)
+        self.inside.append(row(self.sign_in, self.cancel, self.get, self.again, self.sign_out))
+        self.refresh()
+
+    def used(self):
+        choice = fastdrive.settings()
+        vendor, _, model = choice["provider"].partition(":")
+        return model if vendor == "antigravity" and choice["engine"] == "fast" else ""
+
+    def use(self):
+        index = self.pick.get_selected()
+        if index < len(self.names):
+            self.owner.use("antigravity:" + self.names[index])
+
+    def picked(self, *_):
+        if not self.filling and self.used():
+            self.use()
+
+    def refresh(self):
+        account, used = connections.Antigravity, self.used()
+        state = account.state[0]
+        check = connections.antigravity_check()
+        self.chip.show_check(check)
+        tell(self.detail, " · ".join(filter(None, (f"In use: {used}" if used else "", check.detail))))
+        names = list(account.models)
+        if used and used not in names:
+            names.insert(0, used)
+        self.filling = True
+        if names != self.names:
+            self.names = names
+            self.pick.set_model(Gtk.StringList.new([account.models.get(n, (n,))[0] for n in names]))
+        if used:
+            self.pick.set_selected(names.index(used))
+        self.filling = False
+        self.model_row.set_visible(state in ("in", "checking") and bool(names))
+        self.use_button.set_sensitive(not used)
+        self.use_button.set_label("In use" if used else "Use")
+        (self.add_css_class if used else self.remove_css_class)("in-use")
+        self.sign_in.set_visible(state == "out")
+        self.cancel.set_visible(state == "waiting")
+        self.get.set_visible(state == "missing")
+        self.again.set_visible(state != "waiting")
+        self.again.set_sensitive(state != "checking")
+        self.sign_out.set_visible(state == "in")
+
+
+class Claude(Fold):
+    """Anthropic allows no app but its own to sign in with a Claude plan. Here is what does work."""
+    def __init__(self, owner, ai_apps):
+        super().__init__("Claude")
+        self.owner = owner
+        self.chip.set_visible(False)
+        tell(self.detail, "With an API key, or from Claude Code")
+        self.inside.append(text("Anthropic does not let other apps sign in with a Claude Pro or Max plan. Two ways work: plan "
+                                "OpenSky's tasks with an Anthropic API key, or give OpenSky tasks from your own Claude Code. "
+                                "OpenSky then still plans the steps with the model in use above.", "caption"))
+        self.inside.append(row(button("Add an API key", self.key), button("Connect Claude Code", ai_apps)))
+
+    def key(self):
+        vendor = self.owner.rows["anthropic"]
+        vendor.open(True)
+        vendor.entry.grab_focus()
+
+
+class Vendor(Fold):
+    """One service: its state on the closed row; key, model and tests when opened."""
+    def __init__(self, owner, vendor, choice):
+        self.name = connections.NAMES[vendor]
+        super().__init__(self.name)
+        self.owner, self.vendor, self.local = owner, vendor, vendor in connections.LOCAL
+        self.default = (choice.get("spec") or "").split(":", 1)[-1]
+        self.names, self.filling = [], False
 
         self.entry = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True)
         self.entry.set_property("placeholder-text", f"Paste your {self.name} key")
@@ -429,15 +577,9 @@ class Vendor(Gtk.Box):
         self.get.connect("clicked", lambda *_: connections.open_page(connections.KEY_PAGES[vendor]))
         self.remove_button = sure("Remove server" if vendor == SERVER else "Remove key", "Remove it?", lambda: Keys.remove(vendor))
         self.again = button("Check again", lambda: Keys.check(vendor))
-        inside = column(self.model_row, self.key_row, self.words, row(self.test, self.again, self.get, self.remove_button), spacing=10)
-        inside.add_css_class("vendor-body")
-        self.more = Gtk.Revealer(child=inside, transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN, transition_duration=180)
-        self.append(self.more)
+        for part in (self.model_row, self.key_row, self.words, row(self.test, self.again, self.get, self.remove_button)):
+            self.inside.append(part)
         self.refresh()
-
-    def open(self, on):
-        self.more.set_reveal_child(on)
-        self.arrow.set_from_icon_name("pan-down-symbolic" if on else "pan-end-symbolic")
 
     def used(self):
         choice = fastdrive.settings()
@@ -520,7 +662,7 @@ class Server(Vendor):
         super().__init__(owner, SERVER, {})
         self.service = Gtk.DropDown.new_from_strings([name for name, _address in connections.SERVICES])
         self.service.set_hexpand(True)
-        inside = self.more.get_child()
+        inside = self.inside
         inside.prepend(row(text("Address", "caption", wrap=False), self.address))
         inside.prepend(row(text("Service", "caption", wrap=False), self.service))
         saved = fastdrive.settings()["server"]

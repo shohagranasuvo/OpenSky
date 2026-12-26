@@ -4,11 +4,11 @@
 
 ## Install
 
-1. Download **OpenSky-1.0.0-installer.sh** from [Releases](https://github.com/shohagranasuvo/OpenSky/releases/latest).
+1. Download **OpenSky-1.1.0-installer.sh** from [Releases](https://github.com/shohagranasuvo/OpenSky/releases/latest).
 2. Open a terminal in your Downloads folder and run:
 
 ```bash
-bash OpenSky-1.0.0-installer.sh
+bash OpenSky-1.1.0-installer.sh
 ```
 
 3. Press **Super**, type **OpenSky** and press **Enter**.
@@ -71,6 +71,9 @@ Known sites, searches, installed apps by their exact name ("Open VLC"), "Minimiz
 The dot beside the model's name, at the bottom left of the window, shows whether the next task can be planned: green yes, amber a limit is reached, red no. Click it for **Settings > AI connection**.
 
 - **ChatGPT account** shows who is signed in, the plan and how much of each limit is used. **Change account** signs in with another one in a private browser window, a normal one, or with a code on any device. You stay signed in with the current account until the new one is complete. This is the sign-in of the Codex CLI, so Codex in your terminal changes with it.
+- **Thinking** sets how long the model in use thinks before each step: Low, Medium, High, Extra high and, where the model has it, Maximum. Low is the start: it is the fastest and enough for most tasks. The list shows only what the model offers. Models used with an API key, and Ollama, run at OpenSky's own fast setting.
+- **Antigravity** uses the [Antigravity CLI](https://antigravity.google/docs/cli/overview) on your computer and your Google account. Antigravity runs the whole task itself with OpenSky's desktop tools, which is how Google allows other programs to use it. In that task it cannot run commands, change files, use the web or use your other MCP servers, whatever you allow it elsewhere, and OpenSky deletes the task's record afterwards. It is slower than ChatGPT: expect 15 seconds or more for a step, and minutes when Google has no free capacity. Guide mode is not available with it.
+- **Claude**: Anthropic [does not let other apps](https://code.claude.com/docs/en/legal-and-compliance) sign in with a Claude Pro or Max plan. Use an Anthropic API key, or give OpenSky tasks from your own Claude Code (**Settings > AI apps**).
 - **API keys** for Anthropic, OpenAI, Google Gemini, OpenRouter and DeepSeek. **Save and check** asks the service first: a rejected key is never saved over a working one. **Key accepted** means the service knows the key. **Test** sends one very small request to the chosen model, which also proves that the account has credit. A Claude Pro or Max plan is not an API key.
 - **Your own server** is any address with an OpenAI-compatible interface: a model on an online GPU, or NVIDIA NIM, Groq, Hugging Face or Mistral. Paste the `https://` address and its key, press **Save and check**, choose a model, then **Test**. The test shows the model one small picture, because a model that cannot see images cannot use a screen. The key is sent to that address only, and is forgotten when you change to another host. Everything the planner sees goes to this server, so protect it with a key and check that the GPU service allows a server. An online GPU stops after some hours; the dot turns red when it does.
 - **Models on this computer** finds a running Ollama or LM Studio. Nothing leaves the computer.

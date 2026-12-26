@@ -157,7 +157,7 @@ def run_case(name, case, shell, out, args):
         job.event = traced
     original = background.command
 
-    def command(directory, model=None):
+    def command(directory, model=None, _effort=""):
         cmd = original(directory, model)
         extra = [f'model_reasoning_effort="{args.effort}"'] if args.effort else []
         extra += args.set
@@ -243,6 +243,7 @@ def main():
         start_window_reports(shell, uuid)
     if args.engine == "fast":
         import fastdrive  # the engine lives in the real data folder, not the throwaway one
+        fastdrive.save_settings(effort=args.effort)
         fastdrive.BRAIN = fastdrive.Brain(Path.home() / ".local/share/opensky-engines/freefall-v0.3.1")
     results = []
     try:

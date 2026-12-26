@@ -453,12 +453,13 @@ class HandsFree(unittest.TestCase):
         self.assertFalse(run.transcript)
 
     def test_model_question_needs_no_desktop_or_second_ai_task(self):
-        self.panel.audio_model, self.panel.last_drive_model = "audio-test", "drive-test"
+        self.panel.audio_model = "audio-test"
+        self.panel.planner_name.return_value = "planner-test"
         self.panel.live_event("Which AI model are you using?")
         self.panel.start_job.assert_not_called()
         info = self.panel.live_view.call_args.args[1]
         self.assertIn("audio-test", info)
-        self.assertIn("drive-test", info)
+        self.assertIn("planner-test", info)
 
     def test_context_outlasts_idle_period(self):
         with patch("conversation.time.monotonic", return_value=10):
