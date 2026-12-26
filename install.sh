@@ -41,7 +41,7 @@ if command -v apt-get >/dev/null; then
         ask 'Install them now? Ubuntu asks for your password.' || stop "Install them yourself, then run this again:
   sudo apt install ${missing[*]}"
         sudo apt-get update
-        sudo apt-get install -y "${missing[@]}"
+        sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}"
     else
         echo 'All there.'
     fi
