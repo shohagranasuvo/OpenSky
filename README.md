@@ -2,6 +2,10 @@
 <h1 align="center">OpenSky</h1>
 <p align="center">A desktop assistant for Ubuntu. Say or type a task and watch it being done.</p>
 
+[![A spoken request turns into steps that OpenSky carries out on an Ubuntu desktop.](media/brag.gif)](media/brag.mp4)
+
+[Watch the video with sound](media/brag.mp4)
+
 ## Install
 
 1. Download **OpenSky-1.1.0-installer.sh** from [Releases](https://github.com/shohagranasuvo/OpenSky/releases/latest).
